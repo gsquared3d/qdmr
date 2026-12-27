@@ -1336,6 +1336,37 @@ D868UVCodeplug::channelRecordOffset(unsigned addr, unsigned &offset) const {
   return true;
 }
 
+unsigned
+D868UVCodeplug::contactIdTable() const {
+  return Offset::contactIdTable();
+}
+
+bool
+D868UVCodeplug::contactLayout(ContactLayout &layout) const {
+  layout = ContactLayout{ Offset::contactBitmap(), Limit::numContacts(), Offset::contactBanks(),
+                          Limit::contactsPerBank(), Offset::betweenContactBanks(),
+                          Offset::contactIndex(), contactIdTable() };
+  return true;
+}
+
+QStringList
+D868UVCodeplug::channelsWithoutContact() {
+  QStringList names;
+  ChannelBitmapElement channel_bitmap(data(Offset::channelBitmap()));
+  ContactBitmapElement contact_bitmap(data(Offset::contactBitmap()));
+  for (unsigned int i=0; i<Limit::numChannels(); i++) {
+    if (! channel_bitmap.isEncoded(i))
+      continue;
+    ChannelElement ch(data(Offset::channelBanks() + (i/Limit::channelsPerBank())*Offset::betweenChannelBanks()
+                           + (i%Limit::channelsPerBank())*ChannelElement::size()));
+    if ((ChannelElement::Mode::Digital != ch.mode()) && (ChannelElement::Mode::MixedDigital != ch.mode()))
+      continue;
+    if ((ch.contactIndex() >= Limit::numContacts()) || (! contact_bitmap.isEncoded(ch.contactIndex())))
+      names.append(ch.name());
+  }
+  return names;
+}
+
 void
 D868UVCodeplug::allocateUpdated() {
   this->allocateVFOSettings();
@@ -1452,10 +1483,11 @@ D868UVCodeplug::setBitmaps(Context& ctx)
   for (unsigned int i=0; i<Limit::numChannels(); i++)
     channel_bitmap.setEncoded(i, ctx.has<Channel>(i));
 
-  // Mark valid contacts (clear bit)
+  // Mark valid contacts (clear bit), per place: like zones, they keep the place they were read from.
   ContactBitmapElement contact_bitmap(data(Offset::contactBitmap()));
-  unsigned int num_contacts = std::min(Limit::numContacts(), ctx.count<DigitalContact>());
-  contact_bitmap.clear(); contact_bitmap.enableFirst(num_contacts);
+  contact_bitmap.clear();
+  for (unsigned int i=0; i<Limit::numContacts(); i++)
+    contact_bitmap.setEncoded(i, ctx.has<DMRContact>(i));
 
   // Mark valid analog contacts (clear bytes)
   DTMFContactBytemapElement analog_contact_bitmap(data(Offset::dtmfContactBytemap()));
@@ -1730,36 +1762,53 @@ D868UVCodeplug::allocateContacts() {
   }
 
   if (contactCount) {
-    image(0).addElement(Offset::contactIndex(), align_size(4*contactCount, 16));
-    memset(data(Offset::contactIndex()), 0xff, align_size(4*contactCount, 16));
-    image(0).addElement(Offset::contactIdTable(), align_size(ContactMapElement::size()*(1+contactCount), 16));
-    memset(data(Offset::contactIdTable()), 0xff, align_size(ContactMapElement::size()*(1+contactCount), 16));
+    // Both lists end with 0xffffffff; the first has no room for it if every place is in use.
+    unsigned orderSize = align_size(4*std::min(1+contactCount, Limit::numContacts()), 16);
+    image(0).addElement(Offset::contactIndex(), orderSize);
+    memset(data(Offset::contactIndex()), 0xff, orderSize);
+    image(0).addElement(contactIdTable(), align_size(ContactMapElement::size()*(1+contactCount), 16));
+    memset(data(contactIdTable()), 0xff, align_size(ContactMapElement::size()*(1+contactCount), 16));
   }
 }
 
 bool
 D868UVCodeplug::encodeContacts(const Flags &flags, Context &ctx, const ErrorStack &err) {
-  Q_UNUSED(flags); Q_UNUSED(err)
+  Q_UNUSED(flags)
+
+  for (int i=0; i<ctx.config()->contacts()->count(); i++) {
+    if (! ctx.config()->contacts()->contact(i)->is<DMRContact>())
+      continue;
+    DMRContact *contact = ctx.config()->contacts()->contact(i)->as<DMRContact>();
+    if (ctx.index(contact) >= int(Limit::numContacts())) {
+      errMsg(err) << "The radio holds at most " << Limit::numContacts()
+                  << " talkgroups; there is no place for '" << contact->name() << "'.";
+      return false;
+    }
+  }
 
   QVector<DMRContact*> contacts;
-  // Encode contacts and also collect id<->index map
-  for (unsigned int i=0; i<ctx.count<DigitalContact>(); i++) {
+  // Encode contacts, each at its place (there may be gaps), and also collect id<->index map
+  for (unsigned int i=0; i<Limit::numContacts(); i++) {
+    if (! ctx.has<DMRContact>(i))
+      continue;
     uint32_t bank_addr = Offset::contactBanks() + (i/Limit::contactsPerBank())*Offset::betweenContactBanks();
     uint32_t addr = bank_addr + (i%Limit::contactsPerBank())*ContactElement::size();
     ContactElement con(data(addr));
     DMRContact *contact = ctx.get<DMRContact>(i);
     if(! con.fromContactObj(contact, ctx))
       return false;
-    ((uint32_t *)data(Offset::contactIndex()))[i] = qToLittleEndian(i);
+    ((uint32_t *)data(Offset::contactIndex()))[contacts.size()] = qToLittleEndian(i);
     contacts.append(contact);
   }
   // encode index map for contacts
   std::sort(contacts.begin(), contacts.end(),
             [](DMRContact *a, DMRContact *b) {
-    return a->number() < b->number();
+    if (a->number() != b->number())
+      return a->number() < b->number();
+    return (DMRContact::GroupCall != a->type()) && (DMRContact::GroupCall == b->type());
   });
   for (int i=0; i<contacts.size(); i++) {
-    ContactMapElement el(data(Offset::contactIdTable() + i*ContactMapElement::size()));
+    ContactMapElement el(data(contactIdTable() + i*ContactMapElement::size()));
     el.setID(contacts[i]->number(), (DMRContact::GroupCall==contacts[i]->type()));
     el.setIndex(ctx.index(contacts[i]));
   }
@@ -1780,7 +1829,7 @@ D868UVCodeplug::createContacts(Context &ctx, const ErrorStack &err) {
     uint32_t addr = bank_addr + (i%Limit::contactsPerBank())*ContactElement::size();
     ContactElement con(data(addr));
     if (DMRContact *obj = con.toContactObj(ctx)) {
-      ctx.config()->contacts()->add(obj); ctx.add(obj, i);
+      ctx.config()->contacts()->add(obj); ctx.add(obj, i); setContactSlot(obj, i);
     }
   }
   return true;

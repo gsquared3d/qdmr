@@ -340,7 +340,7 @@ AnytoneScanListExtension::setMemorySlot(int slot) {
  * Implementation of AnytoneContactExtension
  * ********************************************************************************************* */
 AnytoneContactExtension::AnytoneContactExtension(QObject *parent)
-  : ConfigExtension(parent), _alertType(AlertType::None)
+  : ConfigExtension(parent), _alertType(AlertType::None), _memorySlot(-1)
 {
   // pass...
 }
@@ -362,6 +362,18 @@ AnytoneContactExtension::alertType() const {
 void
 AnytoneContactExtension::setAlertType(AlertType type) {
   _alertType = type;
+}
+
+int
+AnytoneContactExtension::memorySlot() const {
+  return _memorySlot;
+}
+void
+AnytoneContactExtension::setMemorySlot(int slot) {
+  if (slot == _memorySlot)
+    return;
+  _memorySlot = slot;
+  emit modified(this);
 }
 
 

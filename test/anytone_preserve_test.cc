@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 #include <QRegularExpression>
 #include <QMap>
+#include <algorithm>
 #include <memory>
 
 typedef AnytonePreservingWrite APW;
@@ -832,6 +833,7 @@ static QString withoutPlaces(QString yaml, const QString &section) {
   QString part = yaml.mid(from, to-from);
   part.remove(QRegularExpression("\n +anytone:(?=\n +memorySlot: [0-9]+(\n    name:|\n  - |$))"));
   part.remove(QRegularExpression("\n +memorySlot: [0-9]+"));
+  part.remove(QRegularExpression(", memorySlot: [0-9]+(?=\\})"));  // talkgroups are written on one line
   return yaml.left(from) + part + yaml.mid(to);
 }
 
@@ -865,6 +867,7 @@ void AnytonePreserveTest::testOldFilesCannotMoveAnything() {
 
   // 1. No gaps: nothing in an old file would move, so it is as good as a new one.
   QString old = withoutPlaces(withoutPlaces(withoutPlaces(c0, "channels"), "zones"), "scanLists");
+  old = withoutPlaces(old, "contacts");
   QVERIFY(! old.contains("memorySlot"));
   QVERIFY2(planYAML(*cp, mem, old, plan, ignored, msg), qPrintable(msg));
   QCOMPARE(plan.size(), 0);
@@ -947,6 +950,444 @@ void AnytonePreserveTest::testOldFilesCannotMoveAnything() {
   after = apply(mem, plan);
   QCOMPARE(scanListRecords(after).size(), 1);
   QVERIFY(scanListRecords(after).value(0).startsWith("0 NEW LIST: "));
+}
+
+/* Talkgroups (digital contacts). Everything below reads and changes the radio's memory directly,
+ * so that a fault shared by qdmr's encoding and decoding can't hide. The radio keeps
+ *  - a bitmap of the places in use (a cleared bit = in use),
+ *  - one record of 100 bytes per place, four to an allocated block of memory, and
+ *  - two lists it looks talkgroups up in: the places in the order shown, and number -> place,
+ *    sorted. Both end with 0xffffffff. */
+namespace {
+const unsigned tgBitmap = 0x02640000, tgRecords = 0x02680000, tgOrder = 0x02600000, tgMost = 10000;
+
+unsigned tgNumbers(const QString &radio) {
+  return (("d878uv2" == radio) || ("d578uv" == radio)) ? 0x04800000 : 0x04340000;
+}
+
+unsigned tgRecord(int place) { return tgRecords + (place/1000)*0x40000 + (place%1000)*100; }
+
+QByteArray bytesAt(const APW::Memory &mem, unsigned addr, unsigned size) {
+  QByteArray out;
+  for (unsigned a=addr-addr%16; a<addr+size; a+=16)
+    out += mem.value(a, QByteArray(16, 0));
+  return out.mid(addr%16, size);
+}
+
+void setBytes(APW::Memory &mem, unsigned addr, const QByteArray &data) {
+  for (int i=0; i<data.size(); i++) {
+    unsigned a = addr+i, block = a-a%16;
+    if (! mem.contains(block)) mem[block] = QByteArray(16, 0);
+    mem[block][int(a%16)] = data.at(i);
+  }
+}
+
+quint32 u32(const QByteArray &b, int at=0) {
+  return uint8_t(b.at(at)) | (quint32(uint8_t(b.at(at+1)))<<8)
+      | (quint32(uint8_t(b.at(at+2)))<<16) | (quint32(uint8_t(b.at(at+3)))<<24);
+}
+
+QByteArray le32(quint32 v) {
+  QByteArray b(4, 0);
+  for (int i=0; i<4; i++) b[i] = char((v >> (8*i)) & 0xff);
+  return b;
+}
+
+/** Each talkgroup's 100 bytes, by place. */
+QMap<int, QByteArray> tgHeld(const APW::Memory &mem) {
+  QMap<int, QByteArray> out;
+  QByteArray bits = bytesAt(mem, tgBitmap, tgMost/8);
+  for (unsigned i=0; i<tgMost; i++)
+    if (! (uint8_t(bits.at(i/8)) & (1<<(i%8))))
+      out[i] = bytesAt(mem, tgRecord(i), 100);
+  return out;
+}
+
+/** "name number type" of a record. */
+QString tgText(const QByteArray &record) {
+  QByteArray name = record.mid(1, 16);
+  if (name.contains('\0')) name.truncate(name.indexOf('\0'));
+  return QString("%1 %2 %3").arg(QString::fromLatin1(name), QString::fromLatin1(record.mid(0x23, 4).toHex()))
+      .arg(int(uint8_t(record.at(0))));
+}
+
+quint32 tgKey(const QByteArray &record) {
+  return (record.mid(0x23, 4).toHex().toUInt(nullptr, 16) << 1) | ((1 == record.at(0)) ? 1 : 0);
+}
+
+QList<int> tgOrderList(const APW::Memory &mem) {
+  QList<int> out;
+  for (unsigned i=0; i<tgMost; i++) {
+    unsigned addr = tgOrder+4*i;
+    if (! mem.contains(addr-addr%16)) break;
+    quint32 place = u32(bytesAt(mem, addr, 4));
+    if (0xffffffff == place) break;
+    out << int(place);
+  }
+  return out;
+}
+
+/** What is wrong with the two lists; empty if both name every talkgroup exactly once. */
+QString tgListFault(const APW::Memory &mem, const QString &radio) {
+  QMap<int, QByteArray> held = tgHeld(mem);
+  QList<int> order = tgOrderList(mem);
+  std::sort(order.begin(), order.end());
+  if (order != held.keys())
+    return QString("order list names %1 places, the radio holds %2").arg(order.size()).arg(held.size());
+  QList<QPair<quint32, quint32>> want, have;
+  for (auto it=held.cbegin(); it!=held.cend(); it++) want << qMakePair(tgKey(*it), quint32(it.key()));
+  std::sort(want.begin(), want.end());
+  for (unsigned i=0; i<=tgMost; i++) {
+    QByteArray e = bytesAt(mem, tgNumbers(radio)+8*i, 8);
+    if (0xffffffff == u32(e)) break;
+    have << qMakePair(u32(e), u32(e, 4));
+  }
+  if (have != want)
+    return QString("number list has %1 entries, not the right %2").arg(have.size()).arg(want.size());
+  return QString();
+}
+
+/** Makes the radio hold exactly the talkgroups at these places, shown in this order. */
+void tgSet(APW::Memory &mem, const QString &radio, const QList<int> &order) {
+  const int was = int(std::max(tgHeld(mem).size(), order.size()));
+  QByteArray bits(tgMost/8, char(0xff));
+  QByteArray places;
+  QList<QPair<quint32, quint32>> numbers;
+  for (int p : order) {
+    bits[p/8] = char(uint8_t(bits.at(p/8)) & ~(1<<(p%8)));
+    places += le32(quint32(p));
+    numbers << qMakePair(tgKey(bytesAt(mem, tgRecord(p), 100)), quint32(p));
+  }
+  std::sort(numbers.begin(), numbers.end());
+  QByteArray table;
+  for (auto n : numbers) table += le32(n.first) + le32(n.second);
+  setBytes(mem, tgBitmap, bits);
+  setBytes(mem, tgOrder, places + QByteArray(4*(was-order.size()) + ((was%4) ? 4*(4-was%4) : 0), char(0xff)));
+  setBytes(mem, tgNumbers(radio), table + QByteArray(8*(was-order.size()) + ((was%2) ? 8 : 16), char(0xff)));
+}
+
+/** The set-up's own id of a talkgroup. */
+QString tgId(const QString &yaml, const QString &name) {
+  return QRegularExpression("dmr: \\{id: ([^,]+), name: \"?" + QRegularExpression::escape(name) + "\"?,").match(yaml).captured(1);
+}
+
+QString withTalkgroup(QString yaml, const QString &id, const QString &name, unsigned number, int place=-1) {
+  int at = yaml.indexOf(QRegularExpression("\n[a-zA-Z]"), yaml.indexOf("\ncontacts:")+1);
+  return yaml.insert(at, QString("\n  - dmr: {id: %1, name: %2, ring: false, type: GroupCall, number: %3%4}")
+                     .arg(id, name).arg(number)
+                     .arg((place < 0) ? QString() : QString(", anytone: {memorySlot: %1}").arg(place)));
+}
+
+QString withoutTalkgroup(QString yaml, const QString &name) {
+  return yaml.remove(QRegularExpression("\n  - dmr: \\{id: [^,]+, name: \"?" + QRegularExpression::escape(name) + "\"?,[^\n]*"));
+}
+
+QString withDigitalChannel(QString yaml, const QString &id, const QString &name, const QString &contact) {
+  return yaml.insert(yaml.indexOf("\nzones:")+1, QString(
+      "  - dmr:\n      id: %1\n      name: %2\n      rxFrequency: 439.5 MHz\n      txFrequency: 439.5 MHz\n"
+      "      colorCode: 1\n      timeSlot: TS1\n      contact: %3\n").arg(id, name, contact));
+}
+
+/** The place of the talkgroup a channel names, from the channel's record. */
+int tgOfChannel(const AnytoneCodeplug &cp, const APW::Memory &mem, const QByteArray &channel) {
+  unsigned rec = recordOf(cp, mem, channel);
+  return rec ? int(u32(bytesAt(mem, rec+0x14, 4))) : -2;
+}
+
+/** The test radio, but no group list names the talkgroup "Regional" (place 1). */
+bool makeRadioWithSpare(AnytoneCodeplug &cp, APW::Memory &mem, QString &msg) {
+  QString c0, ignored; APW::Plan plan;
+  if (! (makeRadio(cp, mem, msg) && readRadio(cp, mem, c0, msg))) return false;
+  QString id = tgId(c0, "Regional");
+  int at = c0.indexOf("\ngroupLists:"), end = c0.indexOf("\nchannels:");
+  QString lists = c0.mid(at, end-at);
+  if (id.isEmpty() || (1 != lists.count(", " + id + ","))) { msg = "unexpected group lists: " + lists; return false; }
+  lists.replace(", " + id + ",", ",");
+  c0.replace(at, end-at, lists);
+  if (! planYAML(cp, mem, c0, plan, ignored, msg)) return false;
+  mem = apply(mem, plan);
+  return true;
+}
+}
+
+/* A talkgroup keeps its place. In a radio with a gap in its talkgroups a new one used to be
+ * written over the last one, and the write reported success. */
+void AnytonePreserveTest::testTalkgroupsKeepTheirPlaces_data() { radios(); }
+void AnytonePreserveTest::testTalkgroupsKeepTheirPlaces() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem, after; QString msg, c0, c1, c2, ignored, edited;
+  APW::Plan plan;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  QCOMPARE(tgHeld(mem).size(), 6);
+  QCOMPARE(tgListFault(mem, radio), QString());
+
+  // 1. No gap: two new ones go to the end.
+  edited = withTalkgroup(withTalkgroup(c0, "n7", "SEVEN", 7001), "n8", "EIGHT", 7002);
+  QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+  mem = apply(mem, plan);
+  QCOMPARE(tgHeld(mem).size(), 8);
+  QCOMPARE(tgText(tgHeld(mem)[6]), QString("SEVEN 00007001 1"));
+  QCOMPARE(tgText(tgHeld(mem)[7]), QString("EIGHT 00007002 1"));
+  QCOMPARE(tgListFault(mem, radio), QString());
+
+  // 2. A gap where SEVEN was, and an order of the radio's own. Reading it changes nothing.
+  const QList<int> order = {3, 0, 1, 2, 7, 4, 5};
+  tgSet(mem, radio, order);
+  const QMap<int, QByteArray> held = tgHeld(mem);
+  QCOMPARE(held.keys(), QList<int>({0, 1, 2, 3, 4, 5, 7}));
+  QCOMPARE(tgListFault(mem, radio), QString());
+  QVERIFY2(readRadio(*cp, mem, c1, msg), qPrintable(msg));
+  QVERIFY(tgId(c1, "SEVEN").isEmpty() && (! tgId(c1, "EIGHT").isEmpty()));
+  QVERIFY2(planYAML(*cp, mem, c1, plan, ignored, msg), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+
+  // 3. A new one, used by a new channel, goes into the gap. Every other one stays, byte for byte.
+  edited = withDigitalChannel(withTalkgroup(c1, "ntg", "NEW TG", 16770001), "nch", "TG CH", "ntg");
+  QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QMap<int, QByteArray> now = tgHeld(after);
+  for (auto it=held.cbegin(); it!=held.cend(); it++)
+    QVERIFY2(now.value(it.key()) == *it, qPrintable(QString("talkgroup %1 changed").arg(it.key())));
+  QCOMPARE(now.size(), 8);
+  QCOMPARE(tgText(now.value(6)), QString("NEW TG 16770001 1"));
+  QCOMPARE(tgListFault(after, radio), QString());
+  QCOMPARE(tgOrderList(after), order + QList<int>({6}));
+  QCOMPARE(tgOfChannel(*cp, after, "TG CH"), 6);
+  QCOMPARE(tgOfChannel(*cp, after, "HRV DB0LDS"), 5);
+  QVERIFY2(readRadio(*cp, after, c2, msg), qPrintable(msg));
+  QVERIFY2(planYAML(*cp, after, c2, plan, ignored, msg), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+
+  // 4. Two new ones: the gap, then the end.
+  edited = withTalkgroup(withTalkgroup(c1, "na", "NEW A", 16770001), "nb", "NEW B", 16770002);
+  QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QCOMPARE(tgText(tgHeld(after).value(6)), QString("NEW A 16770001 1"));
+  QCOMPARE(tgText(tgHeld(after).value(8)), QString("NEW B 16770002 1"));
+  QCOMPARE(tgListFault(after, radio), QString());
+
+  // 5. Renaming the one after the gap changes its own record and nothing else.
+  edited = c1;
+  QCOMPARE(edited.count("name: EIGHT,"), 1);
+  edited.replace("name: EIGHT,", "name: RENAMED,");
+  QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+  QVERIFY(changed(plan) >= 1);
+  for (auto it=plan.cbegin(); it!=plan.cend(); it++)
+    if (it->before != it->after)
+      QVERIFY2((it.key()+16 > tgRecord(7)) && (it.key() < tgRecord(8)),
+               qPrintable(QString("unexpected block 0x%1").arg(it.key(), 0, 16)));
+  QCOMPARE(tgText(tgHeld(apply(mem, plan)).value(7)), QString("RENAMED 00007002 1"));
+
+  // 6. Removing one moves no other, and both lists end where they should.
+  QVERIFY2(planYAML(*cp, mem, withoutTalkgroup(c1, "EIGHT"), plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  now = tgHeld(after);
+  QCOMPARE(now.keys(), QList<int>({0, 1, 2, 3, 4, 5}));
+  for (auto it=now.cbegin(); it!=now.cend(); it++)
+    QVERIFY(*it == held.value(it.key()));
+  QCOMPARE(tgOrderList(after), QList<int>({3, 0, 1, 2, 4, 5}));
+  QCOMPARE(tgListFault(after, radio), QString());
+
+  // 7. An older file doesn't say where the talkgroups belong (TD-010): refused, as EIGHT would move.
+  msg.clear();
+  QVERIFY(! planYAML(*cp, mem, withoutPlaces(c1, "contacts"), plan, ignored, msg));
+  QVERIFY2(msg.contains("memorySlot") && msg.contains("'EIGHT'"), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+}
+
+/* A new talkgroup beside others in the same block of memory, over whatever is left there. It used
+ * to be merged bit by bit onto memory the radio had never written (0xff): its number came out as
+ * ffffffff. The two lists have leftovers after their end, too. */
+void AnytonePreserveTest::testNewTalkgroupOverLeftovers_data() { radios(); }
+void AnytonePreserveTest::testNewTalkgroupOverLeftovers() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  for (int fill : {0x00, 0xff, 0x5a}) {
+    APW::Memory mem, after; QString msg, c0, c1, ignored;
+    APW::Plan plan;
+    QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+    // Six talkgroups. Places 6 and 7 share a block with 4 and 5; both lists end after entry 6.
+    setBytes(mem, tgRecord(6), QByteArray(200, char(fill)));
+    setBytes(mem, tgOrder+4*7, QByteArray(4, char(fill)));
+    setBytes(mem, tgNumbers(radio)+8*7, QByteArray(8, char(fill)));
+    setBytes(mem, tgRecord(0)+7, QByteArray(10, char(fill)));   // after "Local" and its end
+    const QMap<int, QByteArray> held = tgHeld(mem);
+    QCOMPARE(tgListFault(mem, radio), QString());
+    QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+    QVERIFY2(planYAML(*cp, mem, c0, plan, ignored, msg), qPrintable(msg));
+    QCOMPARE(plan.size(), 0);
+
+    c1 = withTalkgroup(c0, "na", "NEW A", 16770001);
+    for (int n : {1, 2, 3}) {
+      if (2 == n) c1 = withTalkgroup(c1, "nb", "NEW B", 23);
+      if (3 == n) c1 = withTalkgroup(c1, "nc", "NEW C", 1);
+      QVERIFY2(planYAML(*cp, mem, c1, plan, ignored, msg), qPrintable(msg));
+      after = apply(mem, plan);
+      QMap<int, QByteArray> now = tgHeld(after);
+      QCOMPARE(now.size(), 6+n);
+      for (int p=0; p<6; p++)
+        QVERIFY2(now.value(p) == held.value(p), qPrintable(QString("talkgroup %1 changed").arg(p)));
+      QCOMPARE(tgText(now.value(6)), QString("NEW A 16770001 1"));
+      if (n > 1) QCOMPARE(tgText(now.value(7)), QString("NEW B 00000023 1"));
+      if (n > 2) QCOMPARE(tgText(now.value(8)), QString("NEW C 00000001 1"));
+      QCOMPARE(tgListFault(after, radio), QString());
+    }
+
+    // A longer name goes over what was left after the shorter one.
+    c1 = c0;
+    c1.replace(QRegularExpression("(dmr: \\{id: [^,]+, name: )Local,"), "\\1Local Longer,");
+    QVERIFY2(planYAML(*cp, mem, c1, plan, ignored, msg), qPrintable(msg));
+    QCOMPARE(tgText(tgHeld(apply(mem, plan)).value(0)), QString("Local Longer 00000009 1"));
+  }
+}
+
+/* A channel that names a talkgroup the radio marks unused. qdmr read it as a channel without one,
+ * and said nothing; the next new talkgroup in that place would have become the channel's. */
+void AnytonePreserveTest::testChannelWithoutItsTalkgroupIsRefused_data() { radios(); }
+void AnytonePreserveTest::testChannelWithoutItsTalkgroupIsRefused() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem; QString msg, c0, ignored;
+  APW::Plan plan;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  tgSet(mem, radio, {0, 1, 2, 3, 4});
+  QVERIFY(! planYAML(*cp, mem, c0, plan, ignored, msg));
+  QVERIFY2(msg.contains("talkgroup") && msg.contains("'HRV DB0LDS'"), qPrintable(msg));
+  QVERIFY(! msg.contains("'DL DB0LDS'"));
+  QCOMPARE(plan.size(), 0);
+}
+
+/* Places far apart, in other banks of memory, and past the end. */
+void AnytonePreserveTest::testTalkgroupsInFarPlaces_data() { radios(); }
+void AnytonePreserveTest::testTalkgroupsInFarPlaces() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem, after; QString msg, c0, c1, ignored;
+  APW::Plan plan;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  c1 = withTalkgroup(withTalkgroup(c0, "na", "NEW A", 16770001, 9999), "nb", "NEW B", 16770002, 1002);
+  QVERIFY2(planYAML(*cp, mem, c1, plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QCOMPARE(tgHeld(after).keys(), QList<int>({0, 1, 2, 3, 4, 5, 1002, 9999}));
+  QCOMPARE(tgText(tgHeld(after).value(1002)), QString("NEW B 16770002 1"));
+  QCOMPARE(tgText(tgHeld(after).value(9999)), QString("NEW A 16770001 1"));
+  QCOMPARE(tgListFault(after, radio), QString());
+  QVERIFY2(readRadio(*cp, after, c1, msg), qPrintable(msg));
+  QVERIFY2(planYAML(*cp, after, c1, plan, ignored, msg), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+
+  msg.clear();
+  QVERIFY(! planYAML(*cp, mem, withTalkgroup(c0, "na", "TOO FAR", 16770001, 10000), plan, ignored, msg));
+  QVERIFY2(msg.contains("'TOO FAR'") && msg.contains("10000"), qPrintable(msg));
+}
+
+/* A gap before the talkgroup that DMR APRS sends to. Looking for that one ended qdmr with an
+ * access violation. */
+void AnytonePreserveTest::testGapBeforeTheAPRSTalkgroup_data() { radios(); }
+void AnytonePreserveTest::testGapBeforeTheAPRSTalkgroup() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem, after; QString msg, c0, ignored;
+  APW::Plan plan;
+  QVERIFY2(makeRadioWithSpare(*cp, mem, msg), qPrintable(msg));
+  tgSet(mem, radio, {0, 2, 3, 4, 5});
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  Config held;
+  QVERIFY2(load(c0, held, msg), qPrintable(msg));
+  QCOMPARE(held.contacts()->count(), 5);
+  QStringList aprs;
+  for (int i=0; i<held.posSystems()->count(); i++)
+    if (held.posSystems()->system(i)->is<DMRAPRSSystem>())
+      aprs << held.posSystems()->system(i)->as<DMRAPRSSystem>()->contact()->name();
+  QCOMPARE(aprs, QStringList({"BM APRS"}));
+  QVERIFY2(planYAML(*cp, mem, c0, plan, ignored, msg), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+
+  QVERIFY2(planYAML(*cp, mem, withTalkgroup(c0, "na", "NEW A", 16770001), plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QCOMPARE(tgHeld(after).keys(), QList<int>({0, 1, 2, 3, 4, 5}));
+  QCOMPARE(tgText(tgHeld(after).value(1)), QString("NEW A 16770001 1"));
+  QCOMPARE(tgListFault(after, radio), QString());
+}
+
+/* DMR APRS may send to a number that isn't among the radio's talkgroups. qdmr then makes one up to
+ * show it. That one isn't in the radio, so it must not take a place from a new one. */
+void AnytonePreserveTest::testAPRSOnlyTalkgroupTakesNoPlace_data() { radios(); }
+void AnytonePreserveTest::testAPRSOnlyTalkgroupTakesNoPlace() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem, after; QString msg, c0, c1, ignored;
+  APW::Plan plan;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  tgSet(mem, radio, {0, 1, 2, 3, 5});   // BM APRS was at 4
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  QVERIFY2(planYAML(*cp, mem, c0, plan, ignored, msg), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+
+  c1 = withTalkgroup(withTalkgroup(c0, "na", "NEW A", 16770001), "nb", "NEW B", 16770002);
+  QVERIFY2(planYAML(*cp, mem, c1, plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QCOMPARE(tgHeld(after).keys(), QList<int>({0, 1, 2, 3, 4, 5, 6}));
+  QCOMPARE(tgText(tgHeld(after).value(4)), QString("NEW A 16770001 1"));
+  QCOMPARE(tgText(tgHeld(after).value(6)), QString("NEW B 16770002 1"));
+  QCOMPARE(tgListFault(after, radio), QString());
+
+  // A channel that uses the made-up one makes it a real one.
+  QString made = QRegularExpression("dmr: \\{id: ([^,]+), [^\n]*number: 262999[,}]").match(c0).captured(1);
+  QVERIFY(! made.isEmpty());
+  QVERIFY2(planYAML(*cp, mem, withDigitalChannel(c0, "nch", "TG CH", made), plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QCOMPARE(tgHeld(after).keys(), QList<int>({0, 1, 2, 3, 4, 5}));
+  QCOMPARE(tgHeld(after).value(4).mid(0x23, 4).toHex(), QByteArray("00262999"));
+  QCOMPARE(tgOfChannel(*cp, after, "TG CH"), 4);
+  QCOMPARE(tgListFault(after, radio), QString());
+}
+
+/* All 10,000 places in use: one more is refused; one taken out makes room for one. */
+void AnytonePreserveTest::testFullTalkgroupList_data() {
+  QTest::addColumn<QString>("radio");
+  for (const char *r : {"d878uv", "d878uv2", "d578uv"})   // the three ways talkgroups were laid out
+    QTest::newRow(r) << QString(r);
+}
+void AnytonePreserveTest::testFullTalkgroupList() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem, after; QString msg, c0, c1, ignored;
+  APW::Plan plan;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  QList<int> all;
+  for (int p=0; p<int(tgMost); p++) {
+    all << p;
+    if (p < 6) continue;
+    QByteArray rec(100, 0);
+    rec[0] = 1;
+    QByteArray name = "MADE UP " + QByteArray::number(p);
+    rec.replace(1, name.size(), name);
+    rec.replace(0x23, 4, QByteArray::fromHex(QByteArray::number(5000000+p).rightJustified(8, '0')));
+    setBytes(mem, tgRecord(p), rec);
+  }
+  tgSet(mem, radio, all);
+  const QMap<int, QByteArray> held = tgHeld(mem);
+  QCOMPARE(held.size(), int(tgMost));
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+
+  c1 = withTalkgroup(c0, "na", "ONE MORE", 16770001);
+  msg.clear();
+  QVERIFY(! planYAML(*cp, mem, c1, plan, ignored, msg));
+  QVERIFY2(msg.contains("'ONE MORE'") && msg.contains("10000"), qPrintable(msg));
+
+  QVERIFY2(planYAML(*cp, mem, withoutTalkgroup(c1, "MADE UP 7001"), plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QMap<int, QByteArray> now = tgHeld(after);
+  QCOMPARE(tgText(now.value(7001)), QString("ONE MORE 16770001 1"));
+  for (auto it=held.cbegin(); it!=held.cend(); it++)
+    if (7001 != it.key())
+      QVERIFY2(now.value(it.key()) == *it, qPrintable(QString("talkgroup %1 changed").arg(it.key())));
+  QCOMPARE(tgListFault(after, radio), QString());
 }
 
 QTEST_GUILESS_MAIN(AnytonePreserveTest)

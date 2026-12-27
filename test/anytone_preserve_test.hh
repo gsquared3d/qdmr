@@ -38,6 +38,20 @@ private slots:
   void testScanListsKeepTheirPlaces();
   void testOldFilesCannotMoveAnything_data();
   void testOldFilesCannotMoveAnything();
+  void testTalkgroupsKeepTheirPlaces_data();
+  void testTalkgroupsKeepTheirPlaces();
+  void testNewTalkgroupOverLeftovers_data();
+  void testNewTalkgroupOverLeftovers();
+  void testChannelWithoutItsTalkgroupIsRefused_data();
+  void testChannelWithoutItsTalkgroupIsRefused();
+  void testTalkgroupsInFarPlaces_data();
+  void testTalkgroupsInFarPlaces();
+  void testGapBeforeTheAPRSTalkgroup_data();
+  void testGapBeforeTheAPRSTalkgroup();
+  void testAPRSOnlyTalkgroupTakesNoPlace_data();
+  void testAPRSOnlyTalkgroupTakesNoPlace();
+  void testFullTalkgroupList_data();
+  void testFullTalkgroupList();
 };
 
 #endif // ANYTONE_PRESERVE_TEST_HH

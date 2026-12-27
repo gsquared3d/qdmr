@@ -322,8 +322,14 @@ class AnytoneContactExtension: public ConfigExtension
 
   /** Overrides the ring flag, allows to set None, Ring and Online. */
   Q_PROPERTY(AlertType alertType READ alertType WRITE setAlertType)
+  /** The contact's place in the radio's talkgroups, -1 if none (a new contact), or @c NotInRadio. */
+  Q_PROPERTY(int memorySlot READ memorySlot WRITE setMemorySlot)
 
 public:
+  /** The place of a contact that was made up when reading, to show a number the radio only keeps in
+   * its DMR APRS settings. It isn't among the radio's talkgroups. */
+  static constexpr int NotInRadio = -2;
+
   /** Possible ring-tone types. */
   enum class AlertType {
     None = 0,                   ///< Alert disabled.
@@ -343,9 +349,16 @@ public:
   /** Sets the alert type for the contact. */
   void setAlertType(AlertType type);
 
+  /** Returns the contact's place in the radio's talkgroups, -1 if none, or @c NotInRadio. */
+  int memorySlot() const;
+  /** Sets the contact's place in the radio's talkgroups. */
+  void setMemorySlot(int slot);
+
 protected:
   /** Holds the alert type for the contact. */
   AlertType _alertType;
+  /** The contact's place in the radio's talkgroups, -1 if none, or @c NotInRadio. */
+  int _memorySlot;
 };
 
 

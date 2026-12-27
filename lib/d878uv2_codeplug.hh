@@ -32,8 +32,7 @@ public:
   explicit D878UV2Codeplug(QObject *parent = nullptr);
 
 protected:
-  void allocateContacts();
-  bool encodeContacts(const Flags &flags, Context &ctx, const ErrorStack &err=ErrorStack());
+  unsigned contactIdTable() const override;
 
 protected:
   /** Internal used offsets within the codeplug. */

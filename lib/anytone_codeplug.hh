@@ -465,6 +465,9 @@ public:
     /** Constructs this contact from the give @c DigitalContact. */
     virtual bool fromContactObj(const DMRContact *contact, Context &ctx);
 
+    /** The record's fields as (offset, size). A preserving write takes a changed one whole. */
+    static QList<QPair<unsigned, unsigned>> wholeFields();
+
   public:
     /** Some limits for the contact. */
     struct Limit: public Element::Limit {
@@ -3438,8 +3441,33 @@ public:
   static int scanListSlot(const ScanList *list);
   /** Records the place a scan list was read from (creates the AnyTone extension if needed). */
   static void setScanListSlot(ScanList *list, int slot);
+  /** Returns the place in the radio's talkgroups recorded for a contact when it was read from the
+   * radio (AnyTone contact extension), -1 if it has none, or
+   * @c AnytoneContactExtension::NotInRadio. */
+  static int contactSlot(const DMRContact *contact);
+  /** Records the place a contact was read from (creates the AnyTone extension if needed). */
+  static void setContactSlot(DMRContact *contact, int slot);
+  /** Finds the radio's first talkgroup with this number, @c nullptr if there is none. The places
+   * may have gaps, so counting through them doesn't work. */
+  static DMRContact *findContact(Context &ctx, unsigned number);
 
-  /** gsquared3d fork (TD-010): checks that no zone, scan list or channel the radio holds would
+  /** gsquared3d fork: where the radio keeps its talkgroups, for the preserving write. */
+  struct ContactLayout {
+    unsigned bitmap;        ///< Places in use (a cleared bit = in use).
+    unsigned count;         ///< Number of places.
+    unsigned records;       ///< The records, @c ContactElement::size() bytes each.
+    unsigned perBank;       ///< Records in a bank of memory.
+    unsigned betweenBanks;  ///< Distance between the banks.
+    unsigned order;         ///< List of the places in the order shown.
+    unsigned numbers;       ///< List number -> place, sorted.
+  };
+  /** Describes the talkgroups of this codeplug's memory. The base class knows none and returns
+   * false. */
+  virtual bool contactLayout(ContactLayout &layout) const;
+  /** Names of the digital channels in the binary codeplug whose talkgroup isn't in use. */
+  virtual QStringList channelsWithoutContact();
+
+  /** gsquared3d fork (TD-010): checks that no zone, scan list, channel or talkgroup the radio holds would
    * move only because the edited set-up doesn't say where it belongs. Set-ups saved by older
    * versions carry no places (@c memorySlot), and an element without one is taken for a new one
    * and put into the lowest free place.
