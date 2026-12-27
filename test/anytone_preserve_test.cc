@@ -634,6 +634,8 @@ static bool setField(QString &yaml, const QString &name, const QString &key, con
   for (int i=at; (i<lines.size()) && (! lines[i].startsWith("  - ")); i++) {
     if (! lines[i].startsWith("      " + key + ":")) continue;
     lines[i] = "      " + key + ": " + value;
+    while ((i+1 < lines.size()) && lines[i+1].startsWith("        "))
+      lines.removeAt(i+1);   // the old value, when it took more than one line (a tone does)
     yaml = lines.join('\n');
     return true;
   }
