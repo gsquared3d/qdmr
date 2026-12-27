@@ -4626,6 +4626,101 @@ AnytoneCodeplug::setScanListSlot(ScanList *list, int slot) {
   list->anytoneExtension()->setMemorySlot(slot);
 }
 
+namespace {
+/** A channel, zone or scan list and its place in the radio, for @c checkPlaces. */
+struct Placed {
+  QString name;
+  int place;    ///< Where it is (radio) or would be written (edit).
+  bool given;   ///< The set-up says so itself; otherwise the place was picked for it.
+};
+
+/** The check of @c AnytoneCodeplug::checkPlaces for one kind of element. */
+bool checkPlacesOf(const QString &kind, const QList<Placed> &radio, const QList<Placed> &edited,
+                   const ErrorStack &err)
+{
+  QSet<int> given;
+  QMap<QString, QSet<int>> picked;  // by name: the places picked for elements without one
+  for (const Placed &e : edited) {
+    if (e.given) given.insert(e.place);
+    else picked[e.name].insert(e.place);
+  }
+  // The radio's elements the edit doesn't account for by their place.
+  QMap<QString, QSet<int>> missing;
+  for (const Placed &r : radio)
+    if (! given.contains(r.place))
+      missing[r.name].insert(r.place);
+
+  QStringList moved;
+  QSet<int> unnamed, unknown;  // the radio's places, and the picked ones, no name connects
+  for (auto it=missing.cbegin(); it!=missing.cend(); it++) {
+    if (! picked.contains(it.key()))
+      unnamed.unite(it.value());
+    else if (! picked[it.key()].contains(it.value()))
+      moved.append(it.key());
+  }
+  if (given.isEmpty() && (! unnamed.isEmpty())) {
+    QStringList names;
+    for (auto it=picked.cbegin(); it!=picked.cend(); it++)
+      if (! missing.contains(it.key())) {
+        unknown.unite(it.value());
+        names.append(it.key());
+      }
+    if ((! unknown.isEmpty()) && (unknown != unnamed))
+      moved.append(names);
+  }
+  if (moved.isEmpty())
+    return true;
+
+  QString names = "'" + moved.mid(0, 5).join("', '") + "'";
+  if (moved.size() > 5)
+    names += QString(" and %1 more").arg(moved.size()-5);
+  errMsg(err) << "The edited set-up doesn't say where these " << kind << "s belong (memorySlot), and "
+              << "they could move to another place in the radio: " << names << ". It was probably "
+              << "saved by an older version. Make the edit again from a fresh read of the radio, or "
+              << "give each " << kind << " its memorySlot, new ones too.";
+  return false;
+}
+}
+
+bool
+AnytoneCodeplug::checkPlaces(Config *radio, Config *edited, const ErrorStack &err) const {
+  QList<Placed> channels[2], zones[2], lists[2];
+  Config *configs[2] = {radio, edited};
+  for (int n=0; n<2; n++) {
+    Config *config = configs[n];
+    Context ctx(config);
+    if (! index(config, ctx, err))
+      return false;
+    // Channels without an index (the FM APRS revert channel) are in no channel slot.
+    for (int i=0; i<config->channelList()->count(); i++) {
+      Channel *ch = config->channelList()->channel(i);
+      if (! (ch->is<FMChannel>() || ch->is<DMRChannel>()))
+        continue;
+      int place = ctx.index(ch);
+      if (place >= 0)
+        channels[n].append({ch->name(), place, channelSlot(ch) == place});
+    }
+    for (int i=0; i<config->zones()->count(); i++) {
+      Zone *zone = config->zones()->zone(i);
+      int place = ctx.index(zone);
+      bool given = (zoneSlot(zone) == place);
+      // The B part of a split zone has its place from its A part (see index()).
+      if ((! given) && (i > 0) && zone->name().endsWith(" B") && zones[n].last().name.endsWith(" A")
+          && zones[n].last().given && (zones[n].last().place+1 == place))
+        given = true;
+      zones[n].append({zone->name(), place, given});
+    }
+    for (int i=0; i<config->scanlists()->count(); i++) {
+      ScanList *list = config->scanlists()->scanlist(i);
+      int place = ctx.index(list);
+      lists[n].append({list->name(), place, scanListSlot(list) == place});
+    }
+  }
+  return checkPlacesOf("channel", channels[0], channels[1], err)
+      && checkPlacesOf("zone", zones[0], zones[1], err)
+      && checkPlacesOf("scan list", lists[0], lists[1], err);
+}
+
 bool
 AnytoneCodeplug::index(Config *config, Context &ctx, const ErrorStack &err) const {
   Q_UNUSED(err)

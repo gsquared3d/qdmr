@@ -3439,6 +3439,20 @@ public:
   /** Records the place a scan list was read from (creates the AnyTone extension if needed). */
   static void setScanListSlot(ScanList *list, int slot);
 
+  /** gsquared3d fork (TD-010): checks that no zone, scan list or channel the radio holds would
+   * move only because the edited set-up doesn't say where it belongs. Set-ups saved by older
+   * versions carry no places (@c memorySlot), and an element without one is taken for a new one
+   * and put into the lowest free place.
+   *
+   * An element without a place is refused if
+   *  - it has the name of one of the radio's that is otherwise missing from the edit, and would
+   *    not land where the radio has that one; or
+   *  - no element of its kind in the edit has a place (an old file), and it could be one of the
+   *    radio's under a new name that would not land where the radio has it.
+   * Anything else without a place is new. An edit that is refused can give the place itself.
+   * Both set-ups must be pre-processed (see @c preprocess). */
+  bool checkPlaces(Config *radio, Config *edited, const ErrorStack &err=ErrorStack()) const;
+
   /** gsquared3d fork (TD-011, D-122): one field of a channel record that holds a single value
    * of several bits (a frequency, the TX offset, a tone code, a mode). @c offset is the byte
    * offset within the record, @c mask the bits that belong to the field, one byte per byte of

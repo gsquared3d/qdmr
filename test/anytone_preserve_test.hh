@@ -36,6 +36,8 @@ private slots:
   void testSeveralSettingsAtOnce();
   void testScanListsKeepTheirPlaces_data();
   void testScanListsKeepTheirPlaces();
+  void testOldFilesCannotMoveAnything_data();
+  void testOldFilesCannotMoveAnything();
 };
 
 #endif // ANYTONE_PRESERVE_TEST_HH
