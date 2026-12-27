@@ -758,8 +758,8 @@ void AnytonePreserveTest::testScanListsKeepTheirPlaces() {
   three.insert(at, QString("\n  - id: s2\n    name: SECOND\n    channels: [%1]"
                            "\n  - id: s3\n    name: THIRD\n    channels: [%1, %2]").arg(a, b));
   QRegularExpression fmB("(\n      name: FM B\n)");
-  QVERIFY(! three.contains(QRegularExpression("\n      scanList: "))); // no channel names a list yet
-  three.replace(fmB, "\\1      scanList: s3\n");
+  QVERIFY(! three.contains(QRegularExpression("\n      scanListRef: "))); // no channel names a list yet
+  three.replace(fmB, "\\1      scanListRef: s3\n");
   QVERIFY2(planYAML(*cp, mem, three, plan, ignored, msg), qPrintable(msg));
   mem = apply(mem, plan);
   const QString kw = scanListRecords(mem).value(0);
