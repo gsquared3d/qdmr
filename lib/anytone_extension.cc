@@ -305,6 +305,38 @@ AnytoneZoneExtension::setMemorySlot(int slot) {
 
 
 /* ********************************************************************************************* *
+ * Implementation of AnytoneScanListExtension
+ * ********************************************************************************************* */
+AnytoneScanListExtension::AnytoneScanListExtension(QObject *parent)
+  : ConfigExtension(parent), _memorySlot(-1)
+{
+  // pass...
+}
+
+ConfigItem *
+AnytoneScanListExtension::clone() const {
+  AnytoneScanListExtension *obj = new AnytoneScanListExtension();
+  if (! obj->copy(*this)) {
+    obj->deleteLater();
+    return nullptr;
+  }
+  return obj;
+}
+
+int
+AnytoneScanListExtension::memorySlot() const {
+  return _memorySlot;
+}
+void
+AnytoneScanListExtension::setMemorySlot(int slot) {
+  if (slot == _memorySlot)
+    return;
+  _memorySlot = slot;
+  emit modified(this);
+}
+
+
+/* ********************************************************************************************* *
  * Implementation of AnytoneContactExtension
  * ********************************************************************************************* */
 AnytoneContactExtension::AnytoneContactExtension(QObject *parent)

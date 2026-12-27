@@ -4612,6 +4612,20 @@ AnytoneCodeplug::setZoneSlot(Zone *zone, int slot) {
   zone->anytoneExtension()->setMemorySlot(slot);
 }
 
+int
+AnytoneCodeplug::scanListSlot(const ScanList *list) {
+  if (auto *ext = list->anytoneExtension())
+    return ext->memorySlot();
+  return -1;
+}
+
+void
+AnytoneCodeplug::setScanListSlot(ScanList *list, int slot) {
+  if (nullptr == list->anytoneExtension())
+    list->setAnytoneExtension(new AnytoneScanListExtension());
+  list->anytoneExtension()->setMemorySlot(slot);
+}
+
 bool
 AnytoneCodeplug::index(Config *config, Context &ctx, const ErrorStack &err) const {
   Q_UNUSED(err)
@@ -4730,9 +4744,25 @@ AnytoneCodeplug::index(Config *config, Context &ctx, const ErrorStack &err) cons
     ctx.add(unplacedZones.takeFirst(), slot); usedZoneSlots.insert(slot);
   }
 
-  // Map scan lists
-  for (int i=0; i<config->scanlists()->count(); i++)
-    ctx.add(config->scanlists()->scanlist(i), i);
+  // Map scan lists, the same way as channels: a list read from the radio keeps its place (the
+  // places may have gaps, and channels name a list by its place), new lists take the lowest
+  // free places (TD-019).
+  QSet<int> usedListSlots;
+  QList<ScanList *> unplacedLists;
+  for (int i=0; i<config->scanlists()->count(); i++) {
+    ScanList *list = config->scanlists()->scanlist(i);
+    int slot = scanListSlot(list);
+    if ((slot >= 0) && (! usedListSlots.contains(slot))) {
+      ctx.add(list, slot); usedListSlots.insert(slot);
+    } else {
+      unplacedLists.append(list);
+    }
+  }
+  for (int slot=0; ! unplacedLists.isEmpty(); slot++) {
+    if (usedListSlots.contains(slot))
+      continue;
+    ctx.add(unplacedLists.takeFirst(), slot); usedListSlots.insert(slot);
+  }
 
   // Map DMR APRS systems
   for (int i=0,a=0,d=0; i<config->posSystems()->count(); i++) {

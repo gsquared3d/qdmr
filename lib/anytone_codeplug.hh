@@ -3433,6 +3433,11 @@ public:
   static int zoneSlot(const Zone *zone);
   /** Records the place a zone was read from (creates the AnyTone extension if needed). */
   static void setZoneSlot(Zone *zone, int slot);
+  /** Returns the place in the radio's scan lists recorded for a scan list when it was read from
+   * the radio (AnyTone scan-list extension), or -1 if it has none. */
+  static int scanListSlot(const ScanList *list);
+  /** Records the place a scan list was read from (creates the AnyTone extension if needed). */
+  static void setScanListSlot(ScanList *list, int slot);
 
   /** gsquared3d fork (TD-011, D-122): one field of a channel record that holds a single value
    * of several bits (a frequency, the TX offset, a tone code, a mode). @c offset is the byte

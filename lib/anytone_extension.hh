@@ -288,6 +288,32 @@ protected:
 };
 
 
+/** Implements the AnyTone extensions for scan lists.
+ * @ingroup anytone */
+class AnytoneScanListExtension : public ConfigExtension
+{
+  Q_OBJECT
+
+  /** The scan list's place in the radio's scan lists, -1 if none (a new scan list). */
+  Q_PROPERTY(int memorySlot READ memorySlot WRITE setMemorySlot)
+
+public:
+  /** Default constructor. */
+  Q_INVOKABLE explicit AnytoneScanListExtension(QObject *parent=nullptr);
+
+  ConfigItem *clone() const;
+
+  /** Returns the scan list's place in the radio's scan lists, -1 if none. */
+  int memorySlot() const;
+  /** Sets the scan list's place in the radio's scan lists. */
+  void setMemorySlot(int slot);
+
+protected:
+  /** The scan list's place in the radio's scan lists, -1 if none. */
+  int _memorySlot;
+};
+
+
 /** Implements the AnyTone contact extension.
  * @ingroup anytone */
 class AnytoneContactExtension: public ConfigExtension

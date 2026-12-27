@@ -14,7 +14,7 @@ name: Windows build (our fixes, preserving write)
 on:
   workflow_dispatch:
   push:
-    branches: [windows-build-preserve]
+    branches: [windows-build-preserve, 'fix/**']   # fix/**: build a fix before it is merged
 
 permissions:
   contents: read

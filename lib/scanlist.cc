@@ -6,7 +6,7 @@
  * Implementation of ScanList
  * ********************************************************************************************* */
 ScanList::ScanList(QObject *parent)
-  : ConfigObject(parent), _channels(), _primary(), _secondary(), _revert(), _tyt(nullptr)
+  : ConfigObject(parent), _channels(), _primary(), _secondary(), _revert(), _tyt(nullptr), _anytone(nullptr)
 {
   // Register "selected" channel tags for primary, secondary, revert and the channel list.
   Context::setTag(staticMetaObject.className(), "primary", "!selected", QVariant::fromValue(SelectedChannel::get()));
@@ -16,7 +16,7 @@ ScanList::ScanList(QObject *parent)
 }
 
 ScanList::ScanList(const QString &name, QObject *parent)
-  : ConfigObject(name, parent), _channels(), _primary(), _secondary(), _revert(), _tyt(nullptr)
+  : ConfigObject(name, parent), _channels(), _primary(), _secondary(), _revert(), _tyt(nullptr), _anytone(nullptr)
 {
   // Register "selected" channel tags for primary, secondary, revert and the channel list.
   Context::setTag(staticMetaObject.className(), "primary", "!selected", QVariant::fromValue(SelectedChannel::get()));
@@ -175,6 +175,25 @@ ScanList::setTyTScanListExtension(TyTScanListExtension *tyt) {
   _tyt = tyt;
   if (_tyt)
     _tyt->setParent(this);
+}
+
+AnytoneScanListExtension *
+ScanList::anytoneExtension() const {
+  return _anytone;
+}
+void
+ScanList::setAnytoneExtension(AnytoneScanListExtension *ext) {
+  if (_anytone == ext)
+    return;
+  if (_anytone) {
+    disconnect(_anytone, SIGNAL(modified(ConfigItem*)), this, SIGNAL(modified(ConfigItem*)));
+    _anytone->deleteLater();
+  }
+  _anytone = ext;
+  if (_anytone) {
+    _anytone->setParent(this);
+    connect(_anytone, SIGNAL(modified(ConfigItem*)), this, SIGNAL(modified(ConfigItem*)));
+  }
 }
 
 
