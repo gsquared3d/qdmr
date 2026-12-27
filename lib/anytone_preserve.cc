@@ -158,6 +158,12 @@ AnytonePreservingWrite::plan(AnytoneCodeplug &cp, const Reader &read, Config *ed
     return false;
   }
 
+  // 2b. An edit that doesn't say where the radio's own elements belong would move them (TD-010).
+  if (! cp.checkPlaces(c0i, edited, err)) {
+    delete c0i;
+    return false;
+  }
+
   // 3. Encode C0 and C1 the same way, on top of what the radio holds.
   Memory e0, e1;
   bool ok = encodeOn(cp, orig, c0i, flags, e0, err);

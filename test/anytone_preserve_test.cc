@@ -88,11 +88,17 @@ static bool planYAML(AnytoneCodeplug &cp, const APW::Memory &mem, const QString 
   return true;
 }
 
-/** Reads what the radio holds now (C0 as YAML), by planning a write of the test file. */
+/** Reads what the radio holds now (C0 as YAML), by planning a write of the least set-up there is.
+ * It gives its places, so that it is never refused as an old file (TD-010). */
 static bool readRadio(AnytoneCodeplug &cp, const APW::Memory &mem, QString &yaml, QString &msg) {
-  QFile f(":/data/anytone_preserve_test.yaml"); f.open(QIODevice::ReadOnly);
   APW::Plan plan;
-  return planYAML(cp, mem, QString::fromUtf8(f.readAll()), plan, yaml, msg);
+  return planYAML(cp, mem,
+                  "version: 0.9.0\nsettings: {defaultID: id1}\n"
+                  "radioIDs:\n  - dmr: {id: id1, name: ID, number: 1}\n"
+                  "channels:\n  - fm: {id: ch1, name: A, rxFrequency: 145.5 MHz, "
+                  "txFrequency: 145.5 MHz, anytone: {memorySlot: 0}}\n"
+                  "zones:\n  - {id: zone1, name: Z, A: [ch1], B: [], anytone: {memorySlot: 0}}\n",
+                  plan, yaml, msg);
 }
 
 /** Planned blocks whose content changes (padding blocks are written as the radio has them). */
@@ -816,6 +822,131 @@ void AnytonePreserveTest::testScanListsKeepTheirPlaces() {
   QVERIFY2(load(c2, now, msg), qPrintable(msg));
   QCOMPARE(digitalFingerprint(now), digitalFingerprint(start));
   QCOMPARE(zoneFingerprint(now), zoneFingerprint(start));
+}
+
+/** The same set-up as an older version saved it: without the places in one of its sections. */
+static QString withoutPlaces(QString yaml, const QString &section) {
+  int from = yaml.indexOf("\n" + section + ":");
+  int to = yaml.indexOf(QRegularExpression("\n[a-zA-Z]"), from+1);
+  if (to < 0) to = yaml.size();
+  QString part = yaml.mid(from, to-from);
+  part.remove(QRegularExpression("\n +anytone:(?=\n +memorySlot: [0-9]+(\n    name:|\n  - |$))"));
+  part.remove(QRegularExpression("\n +memorySlot: [0-9]+"));
+  return yaml.left(from) + part + yaml.mid(to);
+}
+
+/** Adds a scan list to a set-up given as YAML text. */
+static QString withList(QString yaml, const QString &name, const QString &chId, const QString &more="") {
+  int at = yaml.indexOf(QRegularExpression("\n[a-zA-Z]"), yaml.indexOf("\nscanLists:")+1);
+  return yaml.insert(at, QString("\n  - id: snew\n    name: %1\n    channels: [%2]%3").arg(name, chId, more));
+}
+
+/** Gives the named element another place. */
+static bool setPlace(QString &yaml, const QString &section, const QString &name, int place) {
+  int from = yaml.indexOf("\n" + section + ":");
+  int at = yaml.indexOf(QRegularExpression("\n +name: " + QRegularExpression::escape(name) + "\n"), from);
+  QRegularExpression re("\n( +)memorySlot: [0-9]+");
+  QRegularExpressionMatch m = re.match(yaml, at);
+  if ((from < 0) || (at < 0) || (! m.hasMatch())) return false;
+  yaml.replace(m.capturedStart(0), m.capturedLength(0), QString("\n%1memorySlot: %2").arg(m.captured(1)).arg(place));
+  return true;
+}
+
+/* TD-010: set-ups saved before channels, zones and scan lists had places don't say where these
+ * belong. In a radio with gaps they were written into the gaps, and the write reported success. */
+void AnytonePreserveTest::testOldFilesCannotMoveAnything_data() { radios(); }
+void AnytonePreserveTest::testOldFilesCannotMoveAnything() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem, after; QString msg, c0, c1, c2, ignored;
+  APW::Plan plan;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+
+  // 1. No gaps: nothing in an old file would move, so it is as good as a new one.
+  QString old = withoutPlaces(withoutPlaces(withoutPlaces(c0, "channels"), "zones"), "scanLists");
+  QVERIFY(! old.contains("memorySlot"));
+  QVERIFY2(planYAML(*cp, mem, old, plan, ignored, msg), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+  // The only scan list, under another name, stays where it is.
+  QString renamed = old;
+  QCOMPARE(renamed.count("\n    name: KW\n"), 1);
+  renamed.replace("\n    name: KW\n", "\n    name: OTHER\n");
+  QVERIFY2(planYAML(*cp, mem, renamed, plan, ignored, msg), qPrintable(msg));
+  QVERIFY(scanListRecords(apply(mem, plan)).value(0).startsWith("0 OTHER: "));
+
+  // 2. A radio with gaps in all three. The edit gives the places, so it may move things.
+  QString gaps = c0;
+  QVERIFY(setPlace(gaps, "channels", "FM B", 40));
+  QVERIFY(setPlace(gaps, "zones", "Zu Hause2", 6));
+  QVERIFY(setPlace(gaps, "scanLists", "KW", 3));
+  QVERIFY2(planYAML(*cp, mem, gaps, plan, ignored, msg), qPrintable(msg));
+  mem = apply(mem, plan);
+  QVERIFY2(readRadio(*cp, mem, c1, msg), qPrintable(msg));
+  Config held;
+  QVERIFY2(load(c1, held, msg), qPrintable(msg));
+  QCOMPARE(zonePlaces(held), QStringList({"Zu Hause@0", "Zu Hause2@6"}));
+  QCOMPARE(AnytoneCodeplug::channelSlot(byName(held, "FM B")), 40);
+  const QString kw = scanListRecords(mem).value(0);
+  QVERIFY(kw.startsWith("3 KW: "));
+  QVERIFY2(planYAML(*cp, mem, c1, plan, ignored, msg), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+
+  // 3. Old files are refused, and the message names what would have moved.
+  auto refused = [&](const QString &yaml, const QString &name) -> bool {
+    msg.clear();
+    bool ok = planYAML(*cp, mem, yaml, plan, ignored, msg);
+    return (! ok) && plan.isEmpty() && msg.contains("memorySlot") && msg.contains("'" + name + "'");
+  };
+  const QString oldZones = withoutPlaces(c1, "zones"), oldLists = withoutPlaces(c1, "scanLists");
+  QVERIFY2(refused(withoutPlaces(c1, "channels"), "FM B"), qPrintable(msg));
+  QVERIFY2(refused(oldZones, "Zu Hause2 A"), qPrintable(msg));
+  QVERIFY2(refused(oldLists, "KW"), qPrintable(msg));
+  //    ... also with a new zone or list in them,
+  QString edited = oldZones;
+  QVERIFY(addChannelAndZone(edited, "chnew", "NEW CH", "NEW ZONE"));
+  QVERIFY2(refused(edited, "Zu Hause2 A"), qPrintable(msg));
+  const QString fmA = QRegularExpression("id: (\\S+)\n +name: FM A\n").match(c1).captured(1);
+  QVERIFY(! fmA.isEmpty());
+  QVERIFY2(refused(withList(oldLists, "NEW LIST", fmA), "KW"), qPrintable(msg));
+  //    ... or with the one that would move renamed.
+  edited = oldZones;
+  edited.replace("\n    name: Zu Hause2\n", "\n    name: Away\n");
+  QVERIFY2(refused(edited, "Away A"), qPrintable(msg));
+  edited = oldLists;
+  edited.replace("\n    name: KW\n", "\n    name: OTHER\n");
+  QVERIFY2(refused(edited, "OTHER"), qPrintable(msg));
+  //    One zone without its place among others that have theirs is no new zone either.
+  edited = c1;
+  QVERIFY(setPlace(edited, "zones", "Zu Hause2", 999));
+  edited.remove(QRegularExpression("\n +memorySlot: 999"));
+  QVERIFY2(refused(edited, "Zu Hause2 A"), qPrintable(msg));
+
+  // 4. New ones need no place: they fill the gaps, and nothing else moves.
+  edited = withList(c1, "NEW LIST", fmA);
+  QVERIFY(addChannelAndZone(edited, "chnew", "NEW CH", "NEW ZONE"));
+  QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QVERIFY2(readRadio(*cp, after, c2, msg), qPrintable(msg));
+  Config now;
+  QVERIFY2(load(c2, now, msg), qPrintable(msg));
+  QCOMPARE(zonePlaces(now), QStringList({"Zu Hause@0", "NEW ZONE@2", "Zu Hause2@6"}));
+  QCOMPARE(AnytoneCodeplug::channelSlot(byName(now, "FM B")), 40);
+  QCOMPARE(scanListRecords(after).size(), 2);
+  QVERIFY(scanListRecords(after).value(0).startsWith("0 NEW LIST: "));
+  QCOMPARE(scanListRecords(after).value(1), kw);
+
+  // 5. A new list in place of the only one looks like an old file, unless it says where it goes.
+  edited = c1;
+  edited.remove(QRegularExpression("\n  - id: [^\n]+\n    name: KW\n(    [^\n]*\n)*?(?=[a-zA-Z])"));
+  QVERIFY(! edited.contains("name: KW\n"));
+  edited.replace("\nscanLists:", "\nscanLists:\n");
+  QVERIFY2(refused(withList(edited, "NEW LIST", fmA), "NEW LIST"), qPrintable(msg));
+  edited = withList(edited, "NEW LIST", fmA, "\n    anytone:\n      memorySlot: 0");
+  QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+  after = apply(mem, plan);
+  QCOMPARE(scanListRecords(after).size(), 1);
+  QVERIFY(scanListRecords(after).value(0).startsWith("0 NEW LIST: "));
 }
 
 QTEST_GUILESS_MAIN(AnytonePreserveTest)
