@@ -32,6 +32,10 @@ private slots:
   void testWriteAllRestoresImageExactly();
   void testSimplexToSplitAndBack_data();
   void testSimplexToSplitAndBack();
+  void testSeveralSettingsAtOnce_data();
+  void testSeveralSettingsAtOnce();
+  void testScanListsKeepTheirPlaces_data();
+  void testScanListsKeepTheirPlaces();
 };
 
 #endif // ANYTONE_PRESERVE_TEST_HH

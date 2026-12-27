@@ -5,6 +5,7 @@
 #include "configreference.hh"
 
 #include "tyt_extensions.hh"
+#include "anytone_extension.hh"
 
 class Channel;
 
@@ -27,6 +28,8 @@ class ScanList : public ConfigObject
 
   /** The TyT scan-list extension. */
   Q_PROPERTY(TyTScanListExtension* tyt READ tytScanListExtension WRITE setTyTScanListExtension)
+  /** The AnyTone scan-list extension. */
+  Q_PROPERTY(AnytoneScanListExtension* anytone READ anytoneExtension WRITE setAnytoneExtension)
 
 public:
   /** Default constructor. */
@@ -91,6 +94,11 @@ public:
   /** Sets the TyT scan-list extension. */
   void setTyTScanListExtension(TyTScanListExtension *tyt);
 
+  /** Returns the AnyTone scan-list extension instance (if set). */
+  AnytoneScanListExtension *anytoneExtension() const;
+  /** Sets the AnyTone scan-list extension. */
+  void setAnytoneExtension(AnytoneScanListExtension *ext);
+
 protected:
   /** The channel list. */
   ChannelRefList _channels;
@@ -102,6 +110,8 @@ protected:
   ChannelReference _revert;
   /** TyT scan-list settings extension. */
   TyTScanListExtension *_tyt;
+  /** Owns the AnyTone scan-list extension. */
+  AnytoneScanListExtension *_anytone;
 
 };
 

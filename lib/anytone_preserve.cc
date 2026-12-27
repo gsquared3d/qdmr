@@ -206,7 +206,9 @@ AnytonePreservingWrite::plan(AnytoneCodeplug &cp, const Reader &read, Config *ed
           continue;
         for (int k=0; k<field.mask.size(); k++) {
           uint8_t m = uint8_t(field.mask.at(k));
-          fin[at+k] = char((uint8_t(o->at(at+k)) & ~m) | (uint8_t(n1.at(at+k)) & m));
+          // On top of fin, not the radio's byte: another field may share this byte, and its change
+          // is already in fin (TD-020: wide/narrow and power, or both tone modes, edited at once).
+          fin[at+k] = char((uint8_t(fin.at(at+k)) & ~m) | (uint8_t(n1.at(at+k)) & m));
         }
         stats.wholeFields++;
       }

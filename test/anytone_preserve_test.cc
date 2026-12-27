@@ -13,6 +13,7 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QRegularExpression>
+#include <QMap>
 #include <memory>
 
 typedef AnytonePreservingWrite APW;
@@ -623,6 +624,198 @@ void AnytonePreserveTest::testSimplexToSplitAndBack() {
     QCOMPARE(changed(again), 0);
     mem = after;
   }
+}
+
+/** Sets one setting of the channel named @c name in a set-up given as YAML text. */
+static bool setField(QString &yaml, const QString &name, const QString &key, const QString &value) {
+  QStringList lines = yaml.split('\n');
+  int at = lines.indexOf(QRegularExpression("\\s+name: " + QRegularExpression::escape(name)));
+  if (at < 0) return false;
+  for (int i=at; (i<lines.size()) && (! lines[i].startsWith("  - ")); i++) {
+    if (! lines[i].startsWith("      " + key + ":")) continue;
+    lines[i] = "      " + key + ": " + value;
+    while ((i+1 < lines.size()) && lines[i+1].startsWith("        "))
+      lines.removeAt(i+1);   // the old value, when it took more than one line (a tone does)
+    yaml = lines.join('\n');
+    return true;
+  }
+  return false;
+}
+
+/* TD-020: settings that share a byte of a channel record (power, width and split; both tone
+ * modes), changed in one edit. The field handled last used to put the radio's old value back
+ * over the others, and the plan still looked right to a read-back. */
+void AnytonePreserveTest::testSeveralSettingsAtOnce_data() { radios(); }
+void AnytonePreserveTest::testSeveralSettingsAtOnce() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem; QString msg, c0;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  Config before;
+  QVERIFY2(load(c0, before, msg), qPrintable(msg));
+  const unsigned rec = recordOf(*cp, mem, "FM B");
+  QVERIFY2(0 != rec, "FM B not found");
+
+  struct Case { const char *what, *width, *power, *tx, *rxTone, *txTone; };
+  const Case cases[] = {
+    {"width and power",         "Wide",   "Low",  "145.6125 MHz", "~", "~"},
+    {"both tones",              "Wide",   "Low",  "145.6125 MHz", "{ctcss: 100.0 Hz}", "{ctcss: 123.0 Hz}"},
+    {"tones become codes",      "Wide",   "Low",  "145.6125 MHz", "{dcs: n023}", "{dcs: i047}"},
+    {"width, power and split",  "Narrow", "High", "145.0125 MHz", "{dcs: n023}", "{dcs: i047}"},
+    {"everything, and back",    "Wide",   "Low",  "146.2125 MHz", "~", "{ctcss: 88.5 Hz}"},
+    {"as it was at the start",  "Narrow", "High", "145.6125 MHz", "~", "~"},
+  };
+  for (const Case &c : cases) {
+    QString edited, ignored;
+    QVERIFY2(readRadio(*cp, mem, edited, msg), qPrintable(msg));
+    QVERIFY(setField(edited, "FM B", "bandwidth", c.width));
+    QVERIFY(setField(edited, "FM B", "power", c.power));
+    QVERIFY(setField(edited, "FM B", "txFrequency", c.tx));
+    QVERIFY(setField(edited, "FM B", "rxTone", c.rxTone));
+    QVERIFY(setField(edited, "FM B", "txTone", c.txTone));
+    Config want;
+    QVERIFY2(load(edited, want, msg), qPrintable(msg));
+    APW::Plan plan;
+    QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+    QVERIFY2(changed(plan) >= 1, c.what);
+    for (auto it=plan.cbegin(); it!=plan.cend(); it++)
+      if (it->before != it->after)
+        QVERIFY2((it.key() >= rec) && (it.key() < rec+0x40),
+                 qPrintable(QString("%1: unexpected block 0x%2").arg(c.what).arg(it.key(), 0, 16)));
+    mem = apply(mem, plan);
+
+    QString c2; Config now;
+    QVERIFY2(readRadio(*cp, mem, c2, msg), qPrintable(msg));
+    QVERIFY2(load(c2, now, msg), qPrintable(msg));
+    QVERIFY(byName(want, "FM B") && byName(now, "FM B"));
+    FMChannel *w = byName(want, "FM B")->as<FMChannel>(), *n = byName(now, "FM B")->as<FMChannel>();
+    QVERIFY2(n->bandwidth() == w->bandwidth(), qPrintable(QString("%1: width").arg(c.what)));
+    QVERIFY2(n->power() == w->power(), qPrintable(QString("%1: power").arg(c.what)));
+    QVERIFY2(n->rxFrequency() == w->rxFrequency(), qPrintable(QString("%1: RX").arg(c.what)));
+    QVERIFY2(n->txFrequency() == w->txFrequency(), qPrintable(QString("%1: TX").arg(c.what)));
+    QVERIFY2(n->rxTone() == w->rxTone(), qPrintable(QString("%1: RX tone").arg(c.what)));
+    QVERIFY2(n->txTone() == w->txTone(), qPrintable(QString("%1: TX tone").arg(c.what)));
+    QCOMPARE(digitalFingerprint(now), digitalFingerprint(before));
+    QCOMPARE(zoneFingerprint(now), zoneFingerprint(before));
+    // Idempotent: the same edit again writes nothing.
+    APW::Plan again;
+    QVERIFY2(planYAML(*cp, mem, edited, again, ignored, msg), qPrintable(msg));
+    QCOMPARE(again.size(), 0);
+  }
+}
+
+/** The radio's scan lists as "place name: members", read straight from its memory, so that a
+ * fault shared by qdmr's encoding and decoding can't hide. */
+static QStringList scanListRecords(const APW::Memory &mem) {
+  const unsigned bitmap = 0x024c1340, records = 0x01080000, step = 0x200;
+  QStringList out;
+  for (unsigned i=0; i<16; i++) {
+    if (! (uint8_t(mem.value(bitmap).at(i/8)) & (1 << (i%8)))) continue;
+    QByteArray rec;
+    for (unsigned off=0; off<0x90; off+=APW::BlockSize)
+      rec += mem.value(records + i*step + off, QByteArray(APW::BlockSize, 0));
+    QByteArray name = rec.mid(0x0f, 16);
+    if (name.contains('\0')) name.truncate(name.indexOf('\0'));
+    QStringList members;
+    for (unsigned n=0; n<50; n++) {
+      unsigned m = uint8_t(rec.at(0x20+2*n)) | (unsigned(uint8_t(rec.at(0x21+2*n))) << 8);
+      if (0xffff != m) members << QString::number(m);
+    }
+    out << QString("%1 %2: %3").arg(i).arg(QString::fromLatin1(name), members.join(","));
+  }
+  return out;
+}
+
+/* TD-019: scan lists keep their places, as zones do. In a radio with a gap in its scan lists, a
+ * change to a list after the gap used to be written into the gap's place. */
+void AnytonePreserveTest::testScanListsKeepTheirPlaces_data() { radios(); }
+void AnytonePreserveTest::testScanListsKeepTheirPlaces() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem; QString msg, c0, c1, c2, ignored;
+  APW::Plan plan;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  Config start;
+  QVERIFY2(load(c0, start, msg), qPrintable(msg));
+  QMap<QString, QString> id;   // channel ids in what a read gives
+  QMap<QString, int> slot;
+  for (int i=0; i<start.channelList()->count(); i++) {
+    Channel *ch = start.channelList()->channel(i);
+    slot[ch->name()] = AnytoneCodeplug::channelSlot(ch);
+    QRegularExpressionMatch m = QRegularExpression("id: (\\S+)\n\\s+name: " + QRegularExpression::escape(ch->name()) + "\n").match(c0);
+    QVERIFY(m.hasMatch());
+    id[ch->name()] = m.captured(1);
+  }
+  const QString a = id["FM A"], b = id["FM B"];
+  const int sa = slot["FM A"], sb = slot["FM B"];
+
+  // 1. Three lists; channel FM B names the third one.
+  QString three = c0;
+  int at = three.indexOf(QRegularExpression("\n[a-zA-Z]"), three.indexOf("\nscanLists:")+1);
+  QVERIFY(at > 0);
+  three.insert(at, QString("\n  - id: s2\n    name: SECOND\n    channels: [%1]"
+                           "\n  - id: s3\n    name: THIRD\n    channels: [%1, %2]").arg(a, b));
+  QRegularExpression fmB("(\n      name: FM B\n)");
+  QVERIFY(! three.contains(QRegularExpression("\n      scanListRef: "))); // no channel names a list yet
+  three.replace(fmB, "\\1      scanListRef: s3\n");
+  QVERIFY2(planYAML(*cp, mem, three, plan, ignored, msg), qPrintable(msg));
+  mem = apply(mem, plan);
+  const QString kw = scanListRecords(mem).value(0);
+  QVERIFY(kw.startsWith("0 KW: "));
+  const QString third = QString("2 THIRD: %1,%2").arg(sa).arg(sb);
+  QCOMPARE(scanListRecords(mem), QStringList({kw, QString("1 SECOND: %1").arg(sa), third}));
+
+  // 2. Remove the second: the third stays where it is, and FM B still names it.
+  QVERIFY2(readRadio(*cp, mem, c1, msg), qPrintable(msg));
+  QRegularExpression second("\n  - id: [^\n]+\n    name: SECOND\n(    [^\n]*\n)*?(?=  - id: |[a-zA-Z])");
+  QCOMPARE(c1.count(second), 1);
+  QString gap = c1;
+  gap.replace(second, "\n");
+  QVERIFY2(planYAML(*cp, mem, gap, plan, ignored, msg), qPrintable(msg));
+  mem = apply(mem, plan);
+  QCOMPARE(scanListRecords(mem), QStringList({kw, third}));
+  QVERIFY2(readRadio(*cp, mem, c1, msg), qPrintable(msg));
+  Config mid;
+  QVERIFY2(load(c1, mid, msg), qPrintable(msg));
+  QVERIFY(byName(mid, "FM B")->as<FMChannel>()->scanList());
+  QCOMPARE(byName(mid, "FM B")->as<FMChannel>()->scanList()->name(), QString("THIRD"));
+  QCOMPARE(AnytoneCodeplug::scanListSlot(byName(mid, "FM B")->as<FMChannel>()->scanList()), 2);
+
+  // 3. An unedited write onto a radio with a gap changes nothing.
+  QVERIFY2(planYAML(*cp, mem, c1, plan, ignored, msg), qPrintable(msg));
+  QCOMPARE(plan.size(), 0);
+
+  // 4. Change the list after the gap: only its own record changes.
+  QString edited = c1;
+  QRegularExpression thirdMembers("(\n    name: THIRD\n    channels: )\\[[^\\]]*\\]");
+  QCOMPARE(edited.count(thirdMembers), 1);
+  edited.replace(thirdMembers, QString("\\1[%1]").arg(b));
+  QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+  QVERIFY(changed(plan) >= 1);
+  for (auto it=plan.cbegin(); it!=plan.cend(); it++)
+    if (it->before != it->after)
+      QVERIFY2((it.key() >= 0x01080400) && (it.key() < 0x01080490),
+               qPrintable(QString("unexpected block 0x%1").arg(it.key(), 0, 16)));
+  mem = apply(mem, plan);
+  const QString third2 = QString("2 THIRD: %1").arg(sb);
+  QCOMPARE(scanListRecords(mem), QStringList({kw, third2}));
+
+  // 5. A new list fills the gap; the others stay.
+  QVERIFY2(readRadio(*cp, mem, c1, msg), qPrintable(msg));
+  QString added = c1;
+  at = added.indexOf(QRegularExpression("\n[a-zA-Z]"), added.indexOf("\nscanLists:")+1);
+  added.insert(at, QString("\n  - id: s4\n    name: FOURTH\n    channels: [%1]").arg(a));
+  QVERIFY2(planYAML(*cp, mem, added, plan, ignored, msg), qPrintable(msg));
+  mem = apply(mem, plan);
+  QCOMPARE(scanListRecords(mem), QStringList({kw, QString("1 FOURTH: %1").arg(sa), third2}));
+
+  QVERIFY2(readRadio(*cp, mem, c2, msg), qPrintable(msg));
+  Config now;
+  QVERIFY2(load(c2, now, msg), qPrintable(msg));
+  QCOMPARE(digitalFingerprint(now), digitalFingerprint(start));
+  QCOMPARE(zoneFingerprint(now), zoneFingerprint(start));
 }
 
 QTEST_GUILESS_MAIN(AnytonePreserveTest)

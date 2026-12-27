@@ -1474,10 +1474,11 @@ D868UVCodeplug::setBitmaps(Context& ctx)
   unsigned int num_group_lists = std::min(Limit::numGroupLists(), ctx.count<RXGroupList>());
   group_bitmap.clear(); group_bitmap.enableFirst(num_group_lists);
 
-  // Mark scan lists
+  // Mark scan lists, per place: like zones, they keep the place they were read from.
   ScanListBitmapElement scan_bitmap(data(Offset::scanListBitmap()));
-  unsigned int num_scan_lists = std::min(Limit::numScanLists(), ctx.count<ScanList>());
-  scan_bitmap.clear(); scan_bitmap.enableFirst(num_scan_lists);
+  scan_bitmap.clear();
+  for (unsigned int i=0; i<Limit::numScanLists(); i++)
+    scan_bitmap.setEncoded(i, ctx.has<ScanList>(i));
 
   // Mark SMS messages
   MessageBytemapElement sms_bytemap(data(Offset::messageBytemap()));
@@ -2092,13 +2093,14 @@ bool
 D868UVCodeplug::encodeScanLists(const Flags &flags, Context &ctx, const ErrorStack &err) {
   Q_UNUSED(flags); Q_UNUSED(err);
 
-  // Encode scan lists
-  unsigned int num_scan_lists = std::min(Limit::numScanLists(), ctx.count<ScanList>());
-  for (unsigned int i=0; i<num_scan_lists; i++) {
+  // Encode scan lists, each at its place (which may leave gaps).
+  for (unsigned int i=0; i<Limit::numScanLists(); i++) {
+    if (! ctx.has<ScanList>(i))
+      continue;
     uint8_t bank = i/Limit::numScanListsPerBank(), idx = i%Limit::numScanListsPerBank();
     ScanListElement scan(data(Offset::scanListBanks() + bank*Offset::betweenScanListBanks()
                               + idx*Offset::betweenScanLists()));
-    scan.fromScanListObj(ctx.config()->scanlists()->scanlist(i), ctx);
+    scan.fromScanListObj(ctx.get<ScanList>(i), ctx);
   }
   return true;
 }
@@ -2116,8 +2118,9 @@ D868UVCodeplug::createScanLists(Context &ctx, const ErrorStack &err) {
     uint32_t addr = Offset::scanListBanks() + bank*Offset::betweenScanListBanks()
         + bank_idx*Offset::betweenScanLists();
     ScanListElement scanl(data(addr));
-    // Create scanlist
+    // Create scanlist, remembering its place in the radio's scan lists
     ScanList *obj = scanl.toScanListObj();
+    setScanListSlot(obj, i);
     ctx.config()->scanlists()->add(obj); ctx.add(obj, i);
   }
   return true;
