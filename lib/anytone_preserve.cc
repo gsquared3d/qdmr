@@ -6,7 +6,113 @@
 #include <QFile>
 #include <QTextStream>
 #include <QTemporaryDir>
+#include <QSet>
+#include <algorithm>
 #include <cstring>
+
+
+namespace {
+typedef AnytonePreservingWrite APW;
+
+/** @c size bytes at @c addr; what @c mem doesn't hold reads as blank (0xff). */
+QByteArray bytesAt(const APW::Memory &mem, unsigned addr, unsigned size) {
+  QByteArray out;
+  for (unsigned a=addr-addr%APW::BlockSize; a<addr+size; a+=APW::BlockSize)
+    out += mem.value(a, QByteArray(APW::BlockSize, char(0xff)));
+  return out.mid(addr%APW::BlockSize, size);
+}
+
+/** Replaces bytes, adding blocks filled with @c blank where @c mem has none. */
+void setBytes(APW::Memory &mem, unsigned addr, const QByteArray &data, char blank) {
+  for (int i=0; i<data.size(); i++) {
+    unsigned at = (addr+i)%APW::BlockSize, block = addr+i-at;
+    if (! mem.contains(block))
+      mem[block] = QByteArray(APW::BlockSize, blank);
+    mem[block][int(at)] = data.at(i);
+  }
+}
+
+uint32_t le32(const QByteArray &data, int at) {
+  uint32_t v = 0;
+  for (int k=3; k>=0; k--)
+    v = (v << 8) | uint8_t(data.at(at+k));
+  return v;
+}
+
+/** The talkgroup places in use, lowest first. */
+QList<unsigned> placesInUse(const APW::Memory &mem, const AnytoneCodeplug::ContactLayout &at) {
+  QList<unsigned> places;
+  QByteArray bits = bytesAt(mem, at.bitmap, (at.count+7)/8);
+  for (unsigned i=0; i<at.count; i++)
+    if (! (uint8_t(bits.at(i/8)) & (1 << (i%8))))
+      places.append(i);
+  return places;
+}
+
+/** Talkgroups can't be merged bit by bit: next to one in use, or after the end of a list, the radio
+ * may hold anything, and qdmr's encoding of C0 doesn't show it. Marks in @c whole the bytes to be
+ * taken from @c e1 as they are:
+ *  - the record of a talkgroup the edit adds, and each field it changes in one the radio has;
+ *  - if the edit adds or removes any, the list of their order. It is made here, from the radio's
+ *    own: those that stay keep their order, new ones come last;
+ *  - if that list or a number changes, the sorted list of numbers.
+ * Both lists are written up to the end of the longer of old and new, blank after their last entry. */
+void mergeContacts(const AnytoneCodeplug::ContactLayout &at, const APW::Memory &orig,
+                   const APW::Memory &e0, APW::Memory &e1, APW::Memory &whole)
+{
+  const unsigned recordSize = AnytoneCodeplug::ContactElement::size();
+  auto take = [&whole](unsigned addr, unsigned size) {
+    setBytes(whole, addr, QByteArray(int(size), char(1)), char(0));
+  };
+  auto differ = [&e0, &e1](unsigned addr, unsigned size) {
+    return bytesAt(e0, addr, size) != bytesAt(e1, addr, size);
+  };
+
+  const QList<unsigned> before = placesInUse(e0, at), after = placesInUse(e1, at);
+  const QSet<unsigned> had(before.begin(), before.end()), has(after.begin(), after.end());
+  for (unsigned p : after) {
+    unsigned addr = at.records + (p/at.perBank)*at.betweenBanks + (p%at.perBank)*recordSize;
+    if (! had.contains(p)) {
+      take(addr, recordSize);
+      continue;
+    }
+    for (const auto &field : AnytoneCodeplug::ContactElement::wholeFields())
+      if (differ(addr+field.first, field.second))
+        take(addr+field.first, field.second);
+  }
+
+  const unsigned longest = unsigned(std::max(before.size(), after.size()));
+  auto blocks = [](unsigned size) { return ((size+APW::BlockSize-1)/APW::BlockSize)*APW::BlockSize; };
+  if (before != after) {
+    const unsigned size = blocks(4*std::min(longest+1, at.count));
+    const QByteArray old = bytesAt(orig, at.order, 4*unsigned(before.size()));
+    QList<unsigned> order;
+    QSet<unsigned> listed;
+    auto list = [&order, &listed](unsigned p) {
+      if (listed.contains(p)) return;
+      listed.insert(p); order.append(p);
+    };
+    for (int i=0; i<before.size(); i++) {
+      unsigned p = le32(old, 4*i);
+      if (had.contains(p) && has.contains(p))
+        list(p);
+    }
+    for (unsigned p : after)
+      list(p);
+    QByteArray made(int(size), char(0xff));
+    for (int i=0; i<order.size(); i++)
+      for (int k=0; k<4; k++)
+        made[4*i+k] = char((order.at(i) >> (8*k)) & 0xff);
+    setBytes(e1, at.order, made, char(0xff));
+    take(at.order, size);
+  }
+  const unsigned size = blocks(8*(longest+1));
+  if (differ(at.numbers, size)) {
+    setBytes(e1, at.numbers, bytesAt(e1, at.numbers, size), char(0xff));
+    take(at.numbers, size);
+  }
+}
+}
 
 
 bool
@@ -130,6 +236,18 @@ AnytonePreservingWrite::plan(AnytoneCodeplug &cp, const Reader &read, Config *ed
     return false;
   }
 
+  // A channel whose talkgroup isn't in use would silently get the next one put into that place.
+  const QStringList lost = cp.channelsWithoutContact();
+  if (! lost.isEmpty()) {
+    QString names = "'" + lost.mid(0, 5).join("', '") + "'";
+    if (lost.size() > 5)
+      names += QString(" and %1 more").arg(lost.size()-5);
+    errMsg(err) << "These channels in the radio name a talkgroup that isn't in its list: " << names
+                << ". A new talkgroup could become theirs by accident. Give each of them a talkgroup "
+                << "first, for example with the radio's CPS.";
+    return false;
+  }
+
   // C0 goes through YAML exactly like the edited file does.
   QTemporaryDir tmp;
   QString c0path = currentYAML.isEmpty() ? tmp.filePath("current.yaml") : currentYAML;
@@ -177,6 +295,11 @@ AnytonePreservingWrite::plan(AnytoneCodeplug &cp, const Reader &read, Config *ed
     return false;
   }
 
+  Memory whole;
+  AnytoneCodeplug::ContactLayout contacts;
+  if (cp.contactLayout(contacts))
+    mergeContacts(contacts, orig, e0, e1, whole);
+
   // 4. and 5. Merge bit by bit; keep only blocks that change.
   for (auto it=e1.cbegin(); it!=e1.cend(); it++) {
     unsigned addr = it.key();
@@ -219,6 +342,11 @@ AnytonePreservingWrite::plan(AnytoneCodeplug &cp, const Reader &read, Config *ed
         stats.wholeFields++;
       }
     }
+    // 4c. Talkgroups (see mergeContacts).
+    auto w = whole.constFind(addr);
+    if (held && (w != whole.cend()))
+      for (unsigned i=0; i<BlockSize; i++)
+        if (w->at(i)) fin[i] = n1.at(i);
     if ((! held) && (! anyEdit))
       continue;
     if (held && (o.value() == fin))

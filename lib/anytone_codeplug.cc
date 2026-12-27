@@ -947,6 +947,12 @@ AnytoneCodeplug::ContactElement::fromContactObj(const DMRContact *contact, Conte
   return true;
 }
 
+QList<QPair<unsigned, unsigned>>
+AnytoneCodeplug::ContactElement::wholeFields() {
+  return { qMakePair(Offset::type(), 1u), qMakePair(Offset::name(), Limit::nameLength()),
+           qMakePair(Offset::number(), 4u), qMakePair(Offset::alertType(), 1u) };
+}
+
 
 /* ********************************************************************************************* *
  * Implementation of AnytoneCodeplug::ContactBitmapElement
@@ -2512,16 +2518,11 @@ AnytoneCodeplug::DMRAPRSSettingsElement::createGPSSystem(uint8_t i, Context &ctx
 
 bool
 AnytoneCodeplug::DMRAPRSSettingsElement::linkGPSSystem(uint8_t i, Context &ctx) {
-  DMRContact *cont = nullptr;
   // Find matching contact, if not found -> create one.
-  for (unsigned int i=0; i<ctx.count<DigitalContact>(); i++) {
-    if (ctx.get<DMRContact>(i)->number() == destination()) {
-      cont = ctx.get<DMRContact>(i);
-      break;
-    }
-  }
+  DMRContact *cont = findContact(ctx, destination());
   if (nullptr == cont) {
     cont = new DMRContact(callType(), QString("GPS target"), destination());
+    setContactSlot(cont, AnytoneContactExtension::NotInRadio);
     ctx.config()->contacts()->add(cont);
   }
   ctx.get<DMRAPRSSystem>(i)->setContact(cont);
@@ -4626,8 +4627,50 @@ AnytoneCodeplug::setScanListSlot(ScanList *list, int slot) {
   list->anytoneExtension()->setMemorySlot(slot);
 }
 
+int
+AnytoneCodeplug::contactSlot(const DMRContact *contact) {
+  if (auto *ext = contact->anytoneExtension())
+    return ext->memorySlot();
+  return -1;
+}
+
+void
+AnytoneCodeplug::setContactSlot(DMRContact *contact, int slot) {
+  if (nullptr == contact->anytoneExtension()) {
+    auto *ext = new AnytoneContactExtension();
+    // The extension's alert type overrides the contact's ring setting.
+    ext->setAlertType(contact->ring() ? AnytoneContactExtension::AlertType::Ring
+                                      : AnytoneContactExtension::AlertType::None);
+    contact->setAnytoneExtension(ext);
+  }
+  contact->anytoneExtension()->setMemorySlot(slot);
+}
+
+DMRContact *
+AnytoneCodeplug::findContact(Context &ctx, unsigned number) {
+  auto *contacts = ctx.config()->contacts();
+  for (int i=0; i<contacts->count(); i++) {
+    if (! contacts->contact(i)->is<DMRContact>())
+      continue;
+    DMRContact *contact = contacts->contact(i)->as<DMRContact>();
+    if ((ctx.index(contact) >= 0) && (contact->number() == number))
+      return contact;
+  }
+  return nullptr;
+}
+
+bool
+AnytoneCodeplug::contactLayout(ContactLayout &) const {
+  return false;
+}
+
+QStringList
+AnytoneCodeplug::channelsWithoutContact() {
+  return QStringList();
+}
+
 namespace {
-/** A channel, zone or scan list and its place in the radio, for @c checkPlaces. */
+/** A channel, zone, scan list or talkgroup and its place in the radio, for @c checkPlaces. */
 struct Placed {
   QString name;
   int place;    ///< Where it is (radio) or would be written (edit).
@@ -4684,7 +4727,7 @@ bool checkPlacesOf(const QString &kind, const QList<Placed> &radio, const QList<
 
 bool
 AnytoneCodeplug::checkPlaces(Config *radio, Config *edited, const ErrorStack &err) const {
-  QList<Placed> channels[2], zones[2], lists[2];
+  QList<Placed> channels[2], zones[2], lists[2], contacts[2];
   Config *configs[2] = {radio, edited};
   for (int n=0; n<2; n++) {
     Config *config = configs[n];
@@ -4715,10 +4758,19 @@ AnytoneCodeplug::checkPlaces(Config *radio, Config *edited, const ErrorStack &er
       int place = ctx.index(list);
       lists[n].append({list->name(), place, scanListSlot(list) == place});
     }
+    for (int i=0; i<config->contacts()->count(); i++) {
+      if (! config->contacts()->contact(i)->is<DMRContact>())
+        continue;
+      DMRContact *contact = config->contacts()->contact(i)->as<DMRContact>();
+      int place = ctx.index(contact);
+      if (place >= 0)   // else it isn't in the radio (see index())
+        contacts[n].append({contact->name(), place, contactSlot(contact) == place});
+    }
   }
   return checkPlacesOf("channel", channels[0], channels[1], err)
       && checkPlacesOf("zone", zones[0], zones[1], err)
-      && checkPlacesOf("scan list", lists[0], lists[1], err);
+      && checkPlacesOf("scan list", lists[0], lists[1], err)
+      && checkPlacesOf("talkgroup", contacts[0], contacts[1], err);
 }
 
 bool
@@ -4734,10 +4786,31 @@ AnytoneCodeplug::index(Config *config, Context &ctx, const ErrorStack &err) cons
       ctx.add(config->radioIDs()->get(i)->as<DMRRadioID>(), i);
   }
 
-  // Map digital and DTMF contacts
-  for (int i=0, d=0, a=0; i<config->contacts()->count(); i++) {
+  // Map digital and DTMF contacts. A digital contact (talkgroup) read from the radio keeps its
+  // place, as channels do below: the places may have gaps, and channels and group lists name a
+  // talkgroup by its place. New ones take the lowest free places.
+  // One that was made up to show where DMR APRS sends to isn't in the radio, and stays out of it
+  // unless a channel or a group list uses it now.
+  QSet<const DMRContact *> named;
+  for (int i=0; i<config->channelList()->count(); i++)
+    if (config->channelList()->channel(i)->is<DMRChannel>())
+      named.insert(config->channelList()->channel(i)->as<DMRChannel>()->contact());
+  for (int i=0; i<config->rxGroupLists()->count(); i++)
+    for (int j=0; j<config->rxGroupLists()->list(i)->count(); j++)
+      named.insert(config->rxGroupLists()->list(i)->contact(j));
+  QSet<int> usedContactSlots;
+  QList<DMRContact *> unplacedContacts;
+  for (int i=0, a=0; i<config->contacts()->count(); i++) {
     if (config->contacts()->contact(i)->is<DMRContact>()) {
-      ctx.add(config->contacts()->contact(i)->as<DMRContact>(), d); d++;
+      DMRContact *contact = config->contacts()->contact(i)->as<DMRContact>();
+      int slot = contactSlot(contact);
+      if ((AnytoneContactExtension::NotInRadio == slot) && (! named.contains(contact)))
+        continue;
+      if ((slot >= 0) && (! usedContactSlots.contains(slot))) {
+        ctx.add(contact, slot); usedContactSlots.insert(slot);
+      } else {
+        unplacedContacts.append(contact);
+      }
     } else if (config->contacts()->contact(i)->is<DTMFContact>()) {
       ctx.add(config->contacts()->contact(i)->as<DTMFContact>(), a); a++;
     } else {
@@ -4745,6 +4818,12 @@ AnytoneCodeplug::index(Config *config, Context &ctx, const ErrorStack &err) cons
                 << "'. Contact type '" << config->contacts()->contact(i)->metaObject()->className()
                 << "' not supported by or implemented for AnyTone devices.";
     }
+  }
+
+  for (int slot=0; ! unplacedContacts.isEmpty(); slot++) {
+    if (usedContactSlots.contains(slot))
+      continue;
+    ctx.add(unplacedContacts.takeFirst(), slot); usedContactSlots.insert(slot);
   }
 
   // Map rx group lists

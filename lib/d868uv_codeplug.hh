@@ -537,6 +537,8 @@ public:
    * bank, banks at @c Offset::channelBanks() + n * @c Offset::betweenChannelBanks(). Every
    * AnyTone codeplug in qdmr derives from this one. */
   bool channelRecordOffset(unsigned addr, unsigned &offset) const;
+  bool contactLayout(ContactLayout &layout) const override;
+  QStringList channelsWithoutContact() override;
 
 protected:
   bool allocateBitmaps();
@@ -561,6 +563,8 @@ protected:
   /** Allocate VFO settings. */
   virtual void allocateVFOSettings();
 
+  /** Address of the list number -> place of the contacts. It differs between the models. */
+  virtual unsigned contactIdTable() const;
   /** Allocate contacts from bitmaps. */
   virtual void allocateContacts();
   /** Encode contacts into codeplug. */

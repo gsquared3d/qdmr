@@ -1437,8 +1437,7 @@ protected:
   /** Decode all air band channels. */
   virtual bool createAirBandChannels(Context &ctx, const ErrorStack &err=ErrorStack());
 
-  void allocateContacts() override;
-  bool encodeContacts(const Flags &flags, Context &ctx, const ErrorStack &err=ErrorStack()) override;
+  unsigned contactIdTable() const override;
 
   void allocateGeneralSettings() override;
   bool encodeGeneralSettings(const Flags &flags, Context &ctx, const ErrorStack &err=ErrorStack()) override;
