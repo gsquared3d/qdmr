@@ -140,6 +140,6 @@ qt_add_executable(anytone_preserve_test anytone_preserve_test.cc anytone_preserv
 target_link_libraries(anytone_preserve_test PRIVATE Qt6::Core Qt6::Network Qt6::Positioning Qt6::SerialPort Qt6::Test ${YAMLCPP_LIBRARIES} libdmrconf libdmrconfigtest ${ADDITIONAL_LIBS})
 add_test(NAME AnytonePreserve COMMAND anytone_preserve_test)
 # Each on its own as well: a crash in one of these must not hide the result of the others.
-foreach(fn testTalkgroupsKeepTheirPlaces testNewTalkgroupOverLeftovers testChannelWithoutItsTalkgroupIsRefused testTalkgroupsInFarPlaces testGapBeforeTheAPRSTalkgroup testAPRSOnlyTalkgroupTakesNoPlace testFullTalkgroupList)
+foreach(fn testTalkgroupsKeepTheirPlaces testNewTalkgroupOverLeftovers testChannelWithoutItsTalkgroupIsRefused testTalkgroupsInFarPlaces testGapBeforeTheAPRSTalkgroup testAPRSOnlyTalkgroupTakesNoPlace testFullTalkgroupList testBootPasswordAndItsSwitch)
   add_test(NAME AnytonePreserve_${fn} COMMAND anytone_preserve_test ${fn})
 endforeach()

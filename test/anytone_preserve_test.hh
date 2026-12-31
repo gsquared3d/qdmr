@@ -52,6 +52,8 @@ private slots:
   void testAPRSOnlyTalkgroupTakesNoPlace();
   void testFullTalkgroupList_data();
   void testFullTalkgroupList();
+  void testBootPasswordAndItsSwitch_data();
+  void testBootPasswordAndItsSwitch();
 };
 
 #endif // ANYTONE_PRESERVE_TEST_HH

@@ -2237,10 +2237,9 @@ AnytoneCodeplug::BootSettingsElement::fromConfig(const Flags &flags, Context &ct
   setIntroLine1(ctx.config()->settings()->boot()->message1());
   setIntroLine2(ctx.config()->settings()->boot()->message2());
 
-  if (ctx.config()->settings()->boot()->bootPasswordEnabled())
-    setPassword(ctx.config()->settings()->boot()->bootPassword());
-  else
-    setPassword("");
+  // The password is written whether it is switched on or off: a radio may hold one that is switched
+  // off, and writing "" then would erase it. GeneralSettingsElement::fromConfig() writes the switch.
+  setPassword(ctx.config()->settings()->boot()->bootPassword());
 
   return true;
 }

@@ -1390,4 +1390,89 @@ void AnytonePreserveTest::testFullTalkgroupList() {
   QCOMPARE(tgListFault(after, radio), QString());
 }
 
+/* The boot password and the switch that turns it on are kept in two places in the radio. A password
+ * may be saved and switched off; a write that switches it on locks the owner out. Both are read
+ * straight from the memory, so that a fault shared by encoding and decoding can't hide. */
+namespace {
+const unsigned bootSwitch = 0x02500007, bootPassword = 0x02500620, bootPasswordSize = 8;
+
+/** What a normal write (without --preserve) does: the set-up encoded over what the radio holds. */
+struct NormalWrite: public APW {
+  static bool write(AnytoneCodeplug &cp, const Memory &mem, const QString &yaml, Memory &after, QString &msg) {
+    Config config;
+    if (! load(yaml, config, msg)) return false;
+    ErrorStack err;
+    std::unique_ptr<Config> in(cp.preprocess(&config, err));
+    Memory encoded;
+    if ((! in) || (! encodeOn(cp, mem, in.get(), Codeplug::Flags(), encoded, err))) {
+      msg = err.format();
+      return false;
+    }
+    if ((! encoded.contains(bootSwitch & ~0xfu)) || (! encoded.contains(bootPassword))) {
+      msg = "the write leaves out the boot settings";
+      return false;
+    }
+    after = mem;
+    for (auto it=encoded.cbegin(); it!=encoded.cend(); it++) after[it.key()] = it.value();
+    return true;
+  }
+};
+}
+
+void AnytonePreserveTest::testBootPasswordAndItsSwitch_data() {
+  QTest::addColumn<QString>("radio");
+  QTest::addColumn<bool>("on");
+  QTest::addColumn<QByteArray>("password");
+  for (const char *r : {"d868uve", "d878uv", "d878uv2", "d578uv", "d168uv"}) {
+    QTest::addRow("%s, saved and off", r) << QString(r) << false << QByteArray("01234567");
+    QTest::addRow("%s, short and off", r) << QString(r) << false << QByteArray("0123");
+    QTest::addRow("%s, saved and on", r)  << QString(r) << true  << QByteArray("01234567");
+    QTest::addRow("%s, none", r)          << QString(r) << false << QByteArray();
+  }
+}
+void AnytonePreserveTest::testBootPasswordAndItsSwitch() {
+  QFETCH(QString, radio);
+  QFETCH(bool, on);
+  QFETCH(QByteArray, password);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem, after; QString msg, c0, ignored;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  const QByteArray sw(1, char(on ? 1 : 0));
+  const QByteArray pw = password + QByteArray(int(bootPasswordSize)-password.size(), char(0));
+  setBytes(mem, bootSwitch, sw);
+  setBytes(mem, bootPassword, pw);
+
+  // Read: the switch comes from the radio, not from there being a password.
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  QVERIFY(c0.contains(QString("passwordEnabled: %1").arg(on ? "true" : "false")));
+
+  // Written back as read, and with an unrelated edit: neither changes.
+  QString edited = c0;
+  QCOMPARE(edited.count("145.6125 MHz"), 2);
+  edited.replace("145.6125 MHz", "145.6375 MHz");
+  for (const QString &yaml : {c0, edited}) {
+    QVERIFY2(NormalWrite::write(*cp, mem, yaml, after, msg), qPrintable(msg));
+    QCOMPARE(bytesAt(after, bootSwitch, 1), sw);
+    QCOMPARE(bytesAt(after, bootPassword, bootPasswordSize), pw);
+  }
+
+  // The same edit with the preserving write.
+  APW::Plan plan;
+  QVERIFY2(planYAML(*cp, mem, edited, plan, ignored, msg), qPrintable(msg));
+  QVERIFY(changed(plan) >= 1);
+  after = apply(mem, plan);
+  QCOMPARE(bytesAt(after, bootSwitch, 1), sw);
+  QCOMPARE(bytesAt(after, bootPassword, bootPasswordSize), pw);
+
+  // Switched the other way on purpose: only the switch changes.
+  if (password.isEmpty())
+    return;
+  QString other = c0;
+  other.replace(QString("passwordEnabled: %1").arg(on ? "true" : "false"),
+                QString("passwordEnabled: %1").arg(on ? "false" : "true"));
+  QVERIFY2(NormalWrite::write(*cp, mem, other, after, msg), qPrintable(msg));
+  QCOMPARE(bytesAt(after, bootSwitch, 1), QByteArray(1, char(on ? 0 : 1)));
+  QCOMPARE(bytesAt(after, bootPassword, bootPasswordSize), pw);
+}
+
 QTEST_GUILESS_MAIN(AnytonePreserveTest)
