@@ -54,8 +54,11 @@ jobs:
 
       # CodeQL watches the compiler, so what is built here is what gets scanned: dmrconf and its
       # library (cli/ and lib/), not the qdmr window program (src/) or the tests.
+      #
+      # Give --parallel a number: without one, make starts every compile at once, and the first run
+      # (2027-01-01) was killed with all of the library compiling together.
       - name: Build dmrconf
-        run: cmake --build build --target dmrconf --parallel
+        run: cmake --build build --target dmrconf --parallel "$(nproc)"
 
       - name: Scan and store the findings
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
