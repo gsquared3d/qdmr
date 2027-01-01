@@ -1411,7 +1411,7 @@ struct NormalWrite: public APW {
       msg = err.format();
       return false;
     }
-    if ((! encoded.contains(bootSwitch & ~0xfu)) || (! encoded.contains(bootPassword))) {
+    if ((! encoded.contains(bootSwitch & ~0xfu)) || (! encoded.contains(::bootPassword))) {
       msg = "the write leaves out the boot settings";
       return false;
     }
