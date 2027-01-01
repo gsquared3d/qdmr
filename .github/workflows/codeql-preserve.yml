@@ -1,0 +1,63 @@
+# CodeQL security scan of dmrconf WITH our fixes (gsquared3d fork).
+#
+# GitHub's automatic "default setup" scans only the default branch (master, the original
+# author's code) and protected branches. The app's dmrconf is built from
+# `windows-build-preserve`, which is neither, so this file scans it. Do not also turn on
+# "default setup" in the repository settings: it would switch this workflow off.
+#
+# Findings: Security tab > Code scanning, with the filter `branch:windows-build-preserve`
+# (the page shows master unless told otherwise).
+#
+# No schedule here: GitHub runs schedules only from the default branch.
+
+name: CodeQL (our dmrconf)
+
+on:
+  push:
+    branches: [windows-build-preserve, 'fix/**']   # fix/**: scan a fix before it is merged
+
+permissions: {}
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04   # not ubuntu-latest (26.04): CodeQL's system requirements stop at 24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write   # store the findings in this repository
+    steps:
+      - name: Get this branch of gsquared3d/qdmr
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # The packages the author's unittests.yml installs.
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            qt6-tools-dev qt6-base-dev qt6-base-dev-tools qt6-serialport-dev qt6-positioning-dev \
+            qt6-multimedia-dev libusb-1.0-0-dev libyaml-cpp-dev librsvg2-bin
+
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Start CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: c-cpp
+          build-mode: manual
+
+      # CodeQL watches the compiler, so what is built here is what gets scanned: dmrconf and its
+      # library (cli/ and lib/), not the qdmr window program (src/) or the tests.
+      - name: Build dmrconf
+        run: cmake --build build --target dmrconf --parallel
+
+      - name: Scan and store the findings
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: dmrconf
