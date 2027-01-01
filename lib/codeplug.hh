@@ -47,10 +47,18 @@ public:
     /** Sets if roaming gets enabled automatically. */
     void setAutoEnableRoaming(bool enable);
 
+    /** If @c true, a write may switch the radio's boot password on, or change one that is on. Anyone
+     * who doesn't know that password is then locked out of the radio, so the default is @c false.
+     * Only checked for AnyTone radios. */
+    bool allowBootPassword() const;
+    /** Sets if the write may switch on or change the boot password. */
+    void setAllowBootPassword(bool enable);
+
   protected:
     bool _updateCodeplug;
     bool _autoEnableGPS;
     bool _autoEnableRoaming;
+    bool _allowBootPassword;
   };
 
 

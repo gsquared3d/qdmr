@@ -169,6 +169,12 @@ int main(int argc, char *argv[])
                      QCoreApplication::translate("main", "Automatically enables roaming if there is a "
                                                          "roaming zone used by any channel.")));
   parser.addOption(QCommandLineOption(
+                     "allow-boot-password",
+                     QCoreApplication::translate("main", "AnyTone only (write, plan-write): allow the "
+                       "write to switch the radio's boot password on, or to change one that is on. "
+                       "Without this, such a write is refused: the radio can't be started without "
+                       "that password.")));
+  parser.addOption(QCommandLineOption(
                      "ignore-limits",
                      QCoreApplication::translate("main", "Disables some limit checks.")));
   parser.addOption(QCommandLineOption(

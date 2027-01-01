@@ -71,6 +71,7 @@ int planWrite(QCommandLineParser &parser, QCoreApplication &app) {
   flags.setUpdateCodeplug(true);
   flags.setAutoEnableGPS(parser.isSet("auto-enable-gps"));
   flags.setAutoEnableRoaming(parser.isSet("auto-enable-roaming"));
+  flags.setAllowBootPassword(parser.isSet("allow-boot-password"));
 
   const AnytoneWriteAll::Map *map = AnytoneWriteAll::forCodeplug(*cp);
   if (nullptr == map) {

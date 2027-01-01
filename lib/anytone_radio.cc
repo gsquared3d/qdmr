@@ -476,8 +476,8 @@ AnytoneRadio::upload() {
   }
 
   // Update binary codeplug from config
-  if (! _codeplug->encode(_config, _codeplugFlags, _errorStack)) {
-    errMsg(_errorStack) << "Cannot encode codeplug.";
+  if (! _codeplug->encodeForWrite(_config, _codeplugFlags, _errorStack)) {
+    errMsg(_errorStack) << "Cannot encode codeplug; nothing was written.";
     return false;
   }
 

@@ -1398,13 +1398,16 @@ const unsigned bootSwitch = 0x02500007, bootPassword = 0x02500620, bootPasswordS
 
 /** What a normal write (without --preserve) does: the set-up encoded over what the radio holds. */
 struct NormalWrite: public APW {
-  static bool write(AnytoneCodeplug &cp, const Memory &mem, const QString &yaml, Memory &after, QString &msg) {
+  static bool write(AnytoneCodeplug &cp, const Memory &mem, const QString &yaml, Memory &after, QString &msg,
+                    bool allowed=false) {
     Config config;
     if (! load(yaml, config, msg)) return false;
     ErrorStack err;
     std::unique_ptr<Config> in(cp.preprocess(&config, err));
+    Codeplug::Flags flags;
+    flags.setAllowBootPassword(allowed);
     Memory encoded;
-    if ((! in) || (! encodeOn(cp, mem, in.get(), Codeplug::Flags(), encoded, err))) {
+    if ((! in) || (! encodeOn(cp, mem, in.get(), flags, encoded, err, true))) {
       msg = err.format();
       return false;
     }
@@ -1470,9 +1473,149 @@ void AnytonePreserveTest::testBootPasswordAndItsSwitch() {
   QString other = c0;
   other.replace(QString("passwordEnabled: %1").arg(on ? "true" : "false"),
                 QString("passwordEnabled: %1").arg(on ? "false" : "true"));
-  QVERIFY2(NormalWrite::write(*cp, mem, other, after, msg), qPrintable(msg));
+  QVERIFY2(NormalWrite::write(*cp, mem, other, after, msg, true), qPrintable(msg));
   QCOMPARE(bytesAt(after, bootSwitch, 1), QByteArray(1, char(on ? 0 : 1)));
   QCOMPARE(bytesAt(after, bootPassword, bootPasswordSize), pw);
+}
+
+/* A stale set-up file may have the boot password on, or hold another one. No write may bring that to a
+ * radio unless it was asked for, whichever way the write is made. */
+namespace {
+/** The write as it's really sent (AnytoneWriteAll), to a radio holding @c mem. */
+bool sendAll(AnytoneCodeplug &cp, const APW::Memory &mem, const QString &yaml, bool allowed,
+             AnytoneWriteAll::Result &res, QString &msg, const APW::Memory *restore=nullptr) {
+  Config config;
+  if (! load(yaml, config, msg)) return false;
+  ErrorStack err;
+  std::unique_ptr<Config> in(cp.preprocess(&config, err));
+  const AnytoneWriteAll::Map *map = AnytoneWriteAll::forCodeplug(cp);
+  Codeplug::Flags flags;
+  flags.setAllowBootPassword(allowed);
+  bool ok = in && map && AnytoneWriteAll::build(cp, *map, simulatedRadio(mem), in.get(), flags, res,
+                                                QString(), nullptr, err, restore);
+  msg = err.format();
+  return ok;
+}
+
+QByteArray padded(const QByteArray &password) {
+  return password + QByteArray(int(bootPasswordSize)-password.size(), char(0));
+}
+
+/** @c yaml with the boot password's two lines replaced; a null text leaves the line out. */
+QString withBootPassword(const QString &yaml, const QString &on, const QString &password) {
+  QString out = yaml, lines;
+  out.remove(QRegularExpression("^ *password:.*\\n", QRegularExpression::MultilineOption));
+  if (! on.isNull())       lines += "\\1passwordEnabled: " + on + "\n";
+  if (! password.isNull()) lines += "\\1password: \"" + password + "\"\n";
+  out.replace(QRegularExpression("^( *)passwordEnabled:.*\\n", QRegularExpression::MultilineOption), lines);
+  return out;
+}
+
+void threeWritableRadios(const std::function<void(const char *)> &add) {
+  for (const char *r : {"d878uv2", "d578uv", "d168uv"}) add(r);
+}
+}
+
+void AnytonePreserveTest::testBootPasswordNeedsConsent_data() {
+  QTest::addColumn<QString>("radio");
+  QTest::addColumn<int>("held");         // what the radio's switch holds
+  QTest::addColumn<QByteArray>("saved"); // and its password
+  QTest::addColumn<QString>("on");       // what the file says; null: nothing
+  QTest::addColumn<QString>("password");
+  QTest::addColumn<bool>("plain");       // goes through without being asked for
+  QTest::addColumn<bool>("asked");       // goes through when asked for
+  threeWritableRadios([](const char *r) {
+    const QByteArray own("01234567"), none;
+    const QString yes("true"), no("false");
+    QTest::addRow("%s, switched on", r)            << QString(r) << 0 << own  << yes << "01234567" << false << true;
+    QTest::addRow("%s, on, with another", r)       << QString(r) << 0 << own  << yes << "7654" << false << true;
+    QTest::addRow("%s, on, radio has none", r)     << QString(r) << 0 << none << yes << "7654" << false << true;
+    QTest::addRow("%s, another while on", r)       << QString(r) << 1 << own  << yes << "7654" << false << true;
+    QTest::addRow("%s, on as it was", r)           << QString(r) << 1 << own  << yes << "01234567" << true << true;
+    QTest::addRow("%s, switched off", r)           << QString(r) << 1 << own  << no  << "01234567" << true << true;
+    QTest::addRow("%s, switch not in the file", r) << QString(r) << 0 << own  << QString() << "01234567" << true << true;
+    QTest::addRow("%s, on, none in the file", r)   << QString(r) << 0 << own  << yes << QString() << false << false;
+    QTest::addRow("%s, on, empty", r)              << QString(r) << 0 << own  << yes << "" << false << false;
+    QTest::addRow("%s, emptied while on", r)       << QString(r) << 1 << own  << yes << "" << false << false;
+    QTest::addRow("%s, on, nine digits", r)        << QString(r) << 0 << own  << yes << "012345678" << false << false;
+    QTest::addRow("%s, off, nine digits", r)       << QString(r) << 0 << own  << no  << "012345678" << false << false;
+    QTest::addRow("%s, on, letters", r)            << QString(r) << 0 << own  << yes << "12ab" << false << false;
+  });
+}
+void AnytonePreserveTest::testBootPasswordNeedsConsent() {
+  QFETCH(QString, radio);
+  QFETCH(int, held);
+  QFETCH(QByteArray, saved);
+  QFETCH(QString, on);
+  QFETCH(QString, password);
+  QFETCH(bool, plain);
+  QFETCH(bool, asked);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory mem, after; QString msg, c0;
+  QVERIFY2(makeRadio(*cp, mem, msg), qPrintable(msg));
+  setBytes(mem, bootSwitch, QByteArray(1, char(held)));
+  setBytes(mem, bootPassword, padded(saved));
+  QVERIFY2(readRadio(*cp, mem, c0, msg), qPrintable(msg));
+  const QString file = withBootPassword(c0, on, password);
+  QCOMPARE(c0.count("passwordEnabled:"), 1);
+  QCOMPARE(file.count("passwordEnabled:"), on.isNull() ? 0 : 1);
+  QCOMPARE(file.count(" password:"), password.isNull() ? 0 : 1);
+
+  for (bool allowed : {false, true}) {
+    const bool want = allowed ? asked : plain;
+    AnytoneWriteAll::Result res;
+    const bool all = sendAll(*cp, mem, file, allowed, res, msg);
+    QVERIFY2(want == all, qPrintable(QString("write everything, asked for %1: %2").arg(allowed).arg(msg)));
+    const bool normal = NormalWrite::write(*cp, mem, file, after, msg, allowed);
+    QVERIFY2(want == normal, qPrintable(QString("normal write, asked for %1: %2").arg(allowed).arg(msg)));
+    if (! want) {
+      QVERIFY(res.send.isEmpty());   // nothing to send
+      QVERIFY2(msg.contains("boot password"), qPrintable(msg));
+      continue;
+    }
+    const QByteArray sw(1, char("true" == on ? 1 : 0)), pw = padded(password.toLatin1());
+    for (const APW::Memory &m : {res.send, res.expected, after}) {
+      QCOMPARE(bytesAt(m, bootSwitch, 1), sw);
+      QCOMPARE(bytesAt(m, bootPassword, bootPasswordSize), pw);
+    }
+  }
+}
+
+void AnytonePreserveTest::testRestoredBootPasswordNeedsConsent_data() {
+  QTest::addColumn<QString>("radio");
+  threeWritableRadios([](const char *r) { QTest::newRow(r) << QString(r); });
+}
+void AnytonePreserveTest::testRestoredBootPasswordNeedsConsent() {
+  QFETCH(QString, radio);
+  std::unique_ptr<AnytoneCodeplug> cp(makeCodeplug(radio));
+  APW::Memory now; QString msg, c0;
+  QVERIFY2(makeRadio(*cp, now, msg), qPrintable(msg));
+  setBytes(now, bootSwitch, QByteArray(1, char(0)));
+  setBytes(now, bootPassword, padded("01234567"));
+  QVERIFY2(readRadio(*cp, now, c0, msg), qPrintable(msg));
+  APW::Memory on = now, other, off = now;
+  setBytes(on, bootSwitch, QByteArray(1, char(1)));
+  other = on;
+  setBytes(other, bootPassword, padded("7654"));
+  setBytes(off, bootPassword, padded("7654"));
+
+  struct { const APW::Memory &radio, &copy; bool plain; } cases[] = {
+    {now, on, false}, {now, other, false}, {on, other, false},   // locks the owner out
+    {on, on, true}, {on, now, true}, {now, off, true},           // doesn't
+  };
+  for (const auto &c : cases) {
+    for (bool allowed : {false, true}) {
+      AnytoneWriteAll::Result res;
+      const bool ok = sendAll(*cp, c.radio, c0, allowed, res, msg, &c.copy);
+      QVERIFY2((allowed || c.plain) == ok, qPrintable(msg));
+      if (! ok) {
+        QVERIFY(res.send.isEmpty());
+        continue;
+      }
+      QCOMPARE(bytesAt(res.send, bootSwitch, 1), bytesAt(c.copy, bootSwitch, 1));
+      QCOMPARE(bytesAt(res.send, bootPassword, bootPasswordSize), bytesAt(c.copy, bootPassword, bootPasswordSize));
+    }
+  }
 }
 
 QTEST_GUILESS_MAIN(AnytonePreserveTest)

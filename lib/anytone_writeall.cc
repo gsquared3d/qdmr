@@ -220,6 +220,21 @@ AnytoneWriteAll::build(AnytoneCodeplug &cp, const Map &map, const Reader &read, 
         res.plan[it.key()] = blk;
       }
     }
+    // A saved copy may hold a boot password that was on then; putting it back locks the radio too.
+    typedef AnytoneCodeplug::BootPassword Boot;
+    Memory now;
+    for (unsigned a : {Boot::switchAddr() & ~(BS-1), Boot::passwordAddr() & ~(BS-1)}) {
+      QByteArray b(BS, '\0');
+      if (! cached(a, reinterpret_cast<uint8_t *>(b.data()), BS, err)) {
+        errMsg(err) << "Cannot read the boot password; nothing was written.";
+        return false;
+      }
+      now[a] = b;
+    }
+    if (! AnytonePreservingWrite::checkBootPassword(AnytonePreservingWrite::bootPassword(now), res.plan, flags, err)) {
+      errMsg(err) << "Cannot put the saved copy back; nothing was written.";
+      return false;
+    }
   } else if (! AnytonePreservingWrite::plan(cp, cached, edited, flags, res.plan, res.planStats,
                                             currentYAML, nullptr, err, false)) {
     errMsg(err) << "Cannot plan the edit; nothing was written.";

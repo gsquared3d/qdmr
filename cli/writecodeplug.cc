@@ -93,6 +93,7 @@ int writeCodeplug(QCommandLineParser &parser, QCoreApplication &app) {
   flags.setUpdateCodeplug(! parser.isSet("init-codeplug"));
   flags.setAutoEnableGPS(parser.isSet("auto-enable-gps"));
   flags.setAutoEnableRoaming(parser.isSet("auto-enable-roaming"));
+  flags.setAllowBootPassword(parser.isSet("allow-boot-password"));
 
   if (parser.isSet("restore-image") && (! parser.isSet("preserve"))) {
     logError() << "--restore-image needs --preserve; nothing was written.";

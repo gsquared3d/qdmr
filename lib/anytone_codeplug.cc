@@ -2226,7 +2226,7 @@ AnytoneCodeplug::BootSettingsElement::password() const {
 }
 void
 AnytoneCodeplug::BootSettingsElement::setPassword(const QString &txt) {
-  QRegularExpression pattern("[0-9]{0,8}");
+  QRegularExpression pattern("\\A[0-9]{0,8}\\z");   // the whole text, or a longer one would be cut
   if (pattern.match(txt).hasMatch())
     writeASCII(Offset::password(), txt, Limit::passwordLength(), 0x00);
 }
@@ -5081,6 +5081,59 @@ AnytoneCodeplug::encode(Config *config, const Flags &flags, const ErrorStack &er
 
   // Then encode everything.
   return this->encodeElements(flags, ctx, err);
+}
+
+AnytoneCodeplug::BootPassword
+AnytoneCodeplug::bootPassword() const {
+  BootPassword b;
+  if (isAllocated(BootPassword::switchAddr()))
+    b.sw = QByteArray(reinterpret_cast<const char *>(data(BootPassword::switchAddr())), 1);
+  if (isAllocated(BootPassword::passwordAddr()))
+    b.password = QByteArray(reinterpret_cast<const char *>(data(BootPassword::passwordAddr())),
+                            BootPassword::passwordSize());
+  return b;
+}
+
+bool
+AnytoneCodeplug::BootPassword::check(const BootPassword &before, const BootPassword &after,
+                                     bool allowed, const ErrorStack &err) {
+  const bool on = after.sw.isEmpty() || (0 != after.sw.at(0));   // not known counts as on
+  if ((! on) || allowed)
+    return true;
+  if ((! after.sw.isEmpty()) && (before.sw == after.sw) && (before.password == after.password))
+    return true;
+  errMsg(err) << "This would " << (before.sw == after.sw ? "change the radio's boot password"
+                                                         : "switch the radio's boot password on")
+              << ", and lock out anyone who doesn't know it. Use --allow-boot-password if you want that.";
+  return false;
+}
+
+bool
+AnytoneCodeplug::BootPassword::checkConfig(const Config *config, const BootPassword &now,
+                                           const ErrorStack &err) {
+  const QString text = config->settings()->boot()->bootPassword();
+  const QString held = QString::fromLatin1(now.password.constData());   // up to the first 0
+  const bool on = config->settings()->boot()->bootPasswordEnabled();
+  const bool wasOn = (! now.sw.isEmpty()) && (0 != now.sw.at(0));
+  if ((text == held) && ((! on) || wasOn))
+    return true;   // the radio's own
+  static const QRegularExpression digits("\\A[0-9]{0,8}\\z");
+  if (! digits.match(text).hasMatch()) {
+    errMsg(err) << "The boot password must be at most 8 digits, and nothing else.";
+    return false;
+  }
+  if (on && text.isEmpty()) {
+    errMsg(err) << "The boot password is switched on, but there is none.";
+    return false;
+  }
+  return true;
+}
+
+bool
+AnytoneCodeplug::encodeForWrite(Config *config, const Flags &flags, const ErrorStack &err) {
+  const BootPassword before = bootPassword();   // encode() clears it, if not updating
+  return BootPassword::checkConfig(config, before, err) && encode(config, flags, err)
+      && BootPassword::check(before, bootPassword(), flags.allowBootPassword(), err);
 }
 
 bool

@@ -180,7 +180,8 @@ AnytonePreservingWrite::dump(AnytoneCodeplug &cp) {
 
 bool
 AnytonePreservingWrite::encodeOn(AnytoneCodeplug &cp, const Memory &mem, Config *config,
-                                 const Codeplug::Flags &flags, Memory &out, const ErrorStack &err)
+                                 const Codeplug::Flags &flags, Memory &out, const ErrorStack &err,
+                                 bool toRadio)
 {
   // Same sequence as AnytoneRadio::upload(): bitmaps, then the update areas, then encode.
   cp.clear();
@@ -189,7 +190,7 @@ AnytonePreservingWrite::encodeOn(AnytoneCodeplug &cp, const Memory &mem, Config 
   fill(cp, mem);
   Codeplug::Flags f(flags);
   f.setUpdateCodeplug(true);
-  if (! cp.encode(config, f, err)) {
+  if (! (toRadio ? cp.encodeForWrite(config, f, err) : cp.encode(config, f, err))) {
     errMsg(err) << "Cannot encode codeplug.";
     return false;
   }
@@ -295,6 +296,12 @@ AnytonePreservingWrite::plan(AnytoneCodeplug &cp, const Reader &read, Config *ed
     return false;
   }
 
+  // The boot password is checked in the bytes to be written too, once they are known (see below).
+  typedef AnytoneCodeplug::BootPassword Boot;
+  Boot bootNow = bootPassword(orig);
+  if (! Boot::checkConfig(edited, bootNow, err))
+    return false;
+
   Memory whole;
   AnytoneCodeplug::ContactLayout contacts;
   if (cp.contactLayout(contacts))
@@ -366,6 +373,10 @@ AnytonePreservingWrite::plan(AnytoneCodeplug &cp, const Reader &read, Config *ed
     plan[addr] = blk;
   }
   stats.blocksChanged = plan.size();
+  if (! checkBootPassword(bootNow, plan, flags, err)) {
+    plan.clear();
+    return false;
+  }
 
   // 6. Complete each touched memory area with the radio's own bytes (cp holds E1's elements).
   if (wholeElements && (! plan.isEmpty())) {
@@ -397,6 +408,34 @@ AnytonePreservingWrite::plan(AnytoneCodeplug &cp, const Reader &read, Config *ed
   logDebug() << "Preserving write: " << stats.blocksConsidered << " blocks considered, "
              << stats.blocksToWrite << " to write.";
   return true;
+}
+
+
+AnytoneCodeplug::BootPassword
+AnytonePreservingWrite::bootPassword(const Memory &mem) {
+  typedef AnytoneCodeplug::BootPassword Boot;
+  const unsigned sw = Boot::switchAddr(), pw = Boot::passwordAddr();
+  Boot b;
+  b.sw = mem.value(sw & ~(BlockSize-1)).mid(sw % BlockSize, 1);
+  b.password = mem.value(pw & ~(BlockSize-1)).mid(pw % BlockSize, Boot::passwordSize());
+  return b;
+}
+
+
+bool
+AnytonePreservingWrite::checkBootPassword(const AnytoneCodeplug::BootPassword &now, const Plan &plan,
+                                          const Codeplug::Flags &flags, const ErrorStack &err) {
+  typedef AnytoneCodeplug::BootPassword Boot;
+  Memory changed;
+  for (auto it=plan.cbegin(); it!=plan.cend(); it++)
+    changed[it.key()] = it->after;
+  const Boot sent = bootPassword(changed);   // empty where the plan leaves the radio as it is
+  Boot after = now;
+  if (! sent.sw.isEmpty()) after.sw = sent.sw;
+  if (! sent.password.isEmpty()) after.password = sent.password;
+  if ((after.sw == now.sw) && (after.password == now.password))
+    return true;
+  return Boot::check(now, after, flags.allowBootPassword(), err);
 }
 
 

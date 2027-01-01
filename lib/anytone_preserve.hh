@@ -36,6 +36,7 @@
 #include <QString>
 #include <functional>
 #include "codeplug.hh"
+#include "anytone_codeplug.hh"
 #include "errorstack.hh"
 
 class AnytoneCodeplug;
@@ -98,6 +99,13 @@ public:
   /** A reader that serves blocks from @c mem (for offline dry runs and tests). */
   static Reader memoryReader(const Memory &mem);
 
+  /** The boot password in @c mem; empty where @c mem doesn't hold it. */
+  static AnytoneCodeplug::BootPassword bootPassword(const Memory &mem);
+  /** Returns @c false if @c plan would switch on or change the boot password of a radio that holds
+   * @c now, and @c flags don't allow it. */
+  static bool checkBootPassword(const AnytoneCodeplug::BootPassword &now, const Plan &plan,
+                                const Codeplug::Flags &flags, const ErrorStack &err=ErrorStack());
+
 protected:
   /** Reads every block of the codeplug's elements not yet in @c mem, and fills the codeplug
    * from @c mem. */
@@ -107,9 +115,11 @@ protected:
   static void fill(AnytoneCodeplug &cp, const Memory &mem);
   /** Copies the codeplug's elements into a memory map. */
   static Memory dump(AnytoneCodeplug &cp);
-  /** Rebuilds the codeplug in update mode on top of @c mem and encodes @c config into it. */
+  /** Rebuilds the codeplug in update mode on top of @c mem and encodes @c config into it.
+   * @param toRadio Encode as for sending it to the radio, see @c AnytoneCodeplug::encodeForWrite. */
   static bool encodeOn(AnytoneCodeplug &cp, const Memory &mem, Config *config,
-                       const Codeplug::Flags &flags, Memory &out, const ErrorStack &err);
+                       const Codeplug::Flags &flags, Memory &out, const ErrorStack &err,
+                       bool toRadio=false);
 };
 
 #endif // ANYTONE_PRESERVE_HH

@@ -10,7 +10,8 @@
  * Implementation of CodePlug::Flags
  * ********************************************************************************************* */
 Codeplug::Flags::Flags()
-  : TransferFlags(), _updateCodeplug(true), _autoEnableGPS(false), _autoEnableRoaming(false)
+  : TransferFlags(), _updateCodeplug(true), _autoEnableGPS(false), _autoEnableRoaming(false),
+    _allowBootPassword(false)
 {
   // pass...
 }
@@ -46,6 +47,17 @@ Codeplug::Flags::autoEnableRoaming() const {
 void
 Codeplug::Flags::setAutoEnableRoaming(bool enable) {
   _autoEnableRoaming = enable;
+}
+
+
+bool
+Codeplug::Flags::allowBootPassword() const {
+  return _allowBootPassword;
+}
+
+void
+Codeplug::Flags::setAllowBootPassword(bool enable) {
+  _allowBootPassword = enable;
 }
 
 

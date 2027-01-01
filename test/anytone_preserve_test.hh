@@ -54,6 +54,10 @@ private slots:
   void testFullTalkgroupList();
   void testBootPasswordAndItsSwitch_data();
   void testBootPasswordAndItsSwitch();
+  void testBootPasswordNeedsConsent_data();
+  void testBootPasswordNeedsConsent();
+  void testRestoredBootPasswordNeedsConsent_data();
+  void testRestoredBootPasswordNeedsConsent();
 };
 
 #endif // ANYTONE_PRESERVE_TEST_HH

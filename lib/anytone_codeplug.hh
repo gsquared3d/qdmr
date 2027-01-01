@@ -3497,6 +3497,35 @@ public:
    * channel records and returns false. */
   virtual bool channelRecordOffset(unsigned addr, unsigned &offset) const;
 
+  /** The boot password as the radio's memory holds it: the byte that switches it on, and the digits. */
+  struct BootPassword {
+    QByteArray sw;       ///< The switch, one byte; anything but 0 counts as on.
+    QByteArray password; ///< The password, 8 bytes, padded with 0.
+
+    /** Address of the switch. The same for every AnyTone this library knows. */
+    static constexpr unsigned switchAddr()   { return 0x02500007; }
+    /** Address of the password. */
+    static constexpr unsigned passwordAddr() { return 0x02500620; }
+    /** Size of the password in bytes. */
+    static constexpr unsigned passwordSize() { return 8; }
+
+    /** Returns @c false if @c after would lock out somebody who can start the radio as it is now:
+     * the password is on afterwards, and it was off or a different one before. @c allowed says that
+     * this is what the user asked for. */
+    static bool check(const BootPassword &before, const BootPassword &after, bool allowed,
+                      const ErrorStack &err=ErrorStack());
+    /** Returns @c false if @c config holds a boot password the radio can't hold as written, or
+     * switches on an empty one. What the radio holds already (@c now) is not questioned. */
+    static bool checkConfig(const Config *config, const BootPassword &now,
+                            const ErrorStack &err=ErrorStack());
+  };
+  /** The boot password this codeplug holds now. Empty if its memory isn't allocated. */
+  BootPassword bootPassword() const;
+
+  /** Encodes @c config to be sent to the radio whose content this codeplug holds. Like @c encode, but
+   * refuses to switch on or change the boot password unless the flags allow it. */
+  bool encodeForWrite(Config *config, const Flags &flags, const ErrorStack &err=ErrorStack());
+
 protected:
 
   /** Allocates the bitmaps. This is also performed during a clear. */
